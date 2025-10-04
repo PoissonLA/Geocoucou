@@ -1192,8 +1192,8 @@ class GPXApp:
                 map_obj = self.map_renderer.create_map_with_center(
                     show_tracks, show_routes, show_wpts, search_center,
                     cluster_waypoints=cluster_waypoints, color_per_gpx=color_per_gpx)
-                # Nettoyer le centre de recherche après utilisation
-                st.session_state["search_center"] = None
+                # Ne pas nettoyer le centre de recherche immédiatement
+                # Il sera nettoyé après l'affichage
             elif center_on_tracks:
                 # Créer la carte centrée automatiquement sur les traces
                 map_obj = self.map_renderer.create_map(
@@ -1209,6 +1209,10 @@ class GPXApp:
 
             # Afficher avec st_folium
             st_folium(map_obj, width=1080, height=720)
+
+            # Nettoyer le centre de recherche après affichage
+            # if search_center:
+            #     st.session_state["search_center"] = None
         except Exception as e:
             st.error(f"Impossible d'afficher la carte : {e}")
 
