@@ -1288,6 +1288,14 @@ class GPXApp:
                     st.session_state["selected"] = []
                     st.success("Arborescence chargée !")
 
+            # Arborescence des dossiers
+            if "tree" in st.session_state:
+                st.subheader("Arborescence")
+                # Utiliser la sélection actuelle pour l'affichage
+                current_selected = st.session_state.get("selected", [])
+                self.tree_builder.render_tree(
+                    st.session_state["tree"], current_selected)
+
             # Formulaire pour contrôler l'affichage
             with st.form("map_controls_form"):
                 st.subheader("Options d'affichage")
@@ -1311,14 +1319,6 @@ class GPXApp:
 
                 # Sauvegarder dans session_state pour persistance
                 st.session_state["color_per_gpx"] = color_per_gpx
-
-                # Arborescence des dossiers
-                if "tree" in st.session_state:
-                    st.subheader("Arborescence")
-                    # Utiliser la sélection actuelle pour l'affichage
-                    current_selected = st.session_state.get("selected", [])
-                    self.tree_builder.render_tree(
-                        st.session_state["tree"], current_selected)
 
                 # Bouton de soumission du formulaire (toujours présent)
                 submitted = st.form_submit_button(
