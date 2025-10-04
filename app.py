@@ -771,7 +771,8 @@ class MapRenderer:
 
         if all_points:
             return all_points[0]
-        return (0, 0)
+        # Centre par défaut : Clermont-Ferrand, France
+        return (45.7772, 3.0870)
 
     def create_map(self, show_tracks: bool = True, show_routes: bool = True, show_wpts: bool = True, search_location: str = None, cluster_waypoints: bool = True, color_per_gpx: bool = False) -> folium.Map:
         """Crée une carte Folium avec les données GPX"""
@@ -869,6 +870,97 @@ class MapRenderer:
                     popup=folium.Popup(popup_text, max_width=450),
                     icon=folium.DivIcon(
                         html=f'<div style="font-size: 20px; text-align: center;">{emoji}</div>',
+                        icon_size=(20, 20),
+                        icon_anchor=(10, 10)
+                    )
+                ).add_to(marker_cluster)
+
+        return m
+
+    def create_map_with_center(self, show_tracks: bool = True, show_routes: bool = True, show_wpts: bool = True, center_coords: Tuple[float, float] = None, cluster_waypoints: bool = True, color_per_gpx: bool = False) -> folium.Map:
+        """Crée une carte Folium avec un centre spécifique"""
+        # Utiliser les coordonnées fournies comme centre
+        if center_coords:
+            center = center_coords
+            zoom = 8  # Zoom plus large pour une vue d'ensemble
+        else:
+            center = self.get_center_point()
+            zoom = 6  # Vue très large par défaut
+
+        m = folium.Map(location=center, zoom_start=zoom)
+
+        if show_wpts:
+            if cluster_waypoints:
+                # Configuration du cluster pour afficher les waypoints individuels plus tôt
+                marker_cluster = MarkerCluster(
+                    # Rayon maximum pour l'agrégation (en pixels)
+                    max_cluster_radius=50,
+                    disable_clustering_at_zoom=10,  # Zoom à partir duquel on n'agrège plus
+                    spiderfy_on_max_zoom=True,  # Séparer les marqueurs au zoom max
+                    show_coverage_on_hover=False,  # Ne pas montrer la zone de couverture
+                    zoom_to_bounds_on_click=True  # Zoomer sur les bounds du cluster
+                ).add_to(m)
+            else:
+                # Pas de clustering - tous les waypoints visibles individuellement
+                marker_cluster = m
+
+        # Choisir le type de coloration selon l'option
+        if color_per_gpx:
+            color_map = self.processor.get_gpx_colors()
+        else:
+            color_map = self.processor.get_folder_colors()
+
+        # Ajout des tracks
+        if show_tracks:
+            for track in self.processor.tracks:
+                if color_per_gpx:
+                    color = color_map.get(track.file_path, 'blue')
+                else:
+                    color = color_map.get(track.folder_path, 'blue')
+
+                # Simplifier les points pour l'affichage carte (max 500 points)
+                simplified_points = self.processor.simplify_track_points(
+                    track.points, max_points=500)
+                points = [(p.latitude, p.longitude) for p in simplified_points]
+
+                if points:
+                    # Créer un popup avec le nom du fichier GPX et la description
+                    popup_text = f"<b>Trace:</b> {track.name}<br><b>Dossier:</b> {os.path.basename(track.folder_path)}"
+                    if track.description:
+                        popup_text += f"<br><i>{track.description}</i>"
+                    folium.PolyLine(points, color=color, weight=3,
+                                    popup=folium.Popup(popup_text, max_width=300)).add_to(m)
+
+        # Ajout des routes
+        if show_routes:
+            for route in self.processor.routes:
+                if color_per_gpx:
+                    color = color_map.get(route.file_path, 'green')
+                else:
+                    color = color_map.get(route.folder_path, 'green')
+
+                points = [(p.latitude, p.longitude) for p in route.points]
+                if points:
+                    folium.PolyLine(points, color=color, weight=2,
+                                    popup=f"<b>Route:</b> {route.name}").add_to(m)
+
+        # Ajout des waypoints
+        if show_wpts:
+            for wpt in self.processor.waypoints:
+                # Obtenir l'emoji pour ce waypoint
+                emoji = self.processor.get_emoji_for_icon(
+                    wpt.icon, wpt.name) if wpt.icon else "📍"
+
+                # Créer le popup avec description si disponible
+                popup_text = f"<b>{wpt.name}</b>"
+                if wpt.description:
+                    popup_text += f"<br><i>{wpt.description}</i>"
+
+                folium.Marker(
+                    [wpt.lat, wpt.lon],
+                    popup=folium.Popup(popup_text, max_width=200),
+                    icon=folium.DivIcon(
+                        html=f'<div style="font-size: 20px;">{emoji}</div>',
                         icon_size=(20, 20),
                         icon_anchor=(10, 10)
                     )
@@ -984,9 +1076,6 @@ class TreeBuilder:
         if not ST_AVAILABLE:
             return
 
-        font_sizes = ["1.2em", "1.1em", "1.0em", "0.9em", "0.8em"]
-        size = font_sizes[depth] if depth < len(font_sizes) else font_sizes[-1]
-
         count = self.count_gpx_files_recursive(tree["path"])
         indent = '\u00A0' * (depth * 4)
         label = f"{indent}{tree['name']} ({count})"
@@ -1046,6 +1135,7 @@ class TreeBuilder:
         for grandchild in child.get("children", []):
             self._remove_children_recursive(grandchild, selected)
 
+
 # ---------------------------------------------------------------------------------------------
 # Application principale
 # ---------------------------------------------------------------------------------------------
@@ -1082,6 +1172,46 @@ class GPXApp:
         print(f"[INFO] Récapitulatif CSV enregistré dans {csv_out}")
         return 0
 
+    @st.fragment
+    def _render_map_fragment(self):
+        """Fragment pour l'affichage de la carte (évite les rechargements automatiques)"""
+        try:
+            # Récupérer les options depuis session_state
+            show_tracks = st.session_state.get("show_tracks", True)
+            show_routes = st.session_state.get("show_routes", True)
+            show_wpts = st.session_state.get("show_wpts", True)
+            cluster_waypoints = st.session_state.get("cluster_waypoints", True)
+            color_per_gpx = st.session_state.get("color_per_gpx", False)
+
+            # Vérifier s'il y a un centre de recherche
+            search_center = st.session_state.get("search_center")
+            center_on_tracks = st.session_state.get("center_on_tracks", False)
+
+            if search_center:
+                # Créer la carte centrée sur le lieu recherché
+                map_obj = self.map_renderer.create_map_with_center(
+                    show_tracks, show_routes, show_wpts, search_center,
+                    cluster_waypoints=cluster_waypoints, color_per_gpx=color_per_gpx)
+                # Nettoyer le centre de recherche après utilisation
+                st.session_state["search_center"] = None
+            elif center_on_tracks:
+                # Créer la carte centrée automatiquement sur les traces
+                map_obj = self.map_renderer.create_map(
+                    show_tracks, show_routes, show_wpts,
+                    cluster_waypoints=cluster_waypoints, color_per_gpx=color_per_gpx)
+                # Nettoyer le flag après utilisation
+                st.session_state["center_on_tracks"] = False
+            else:
+                # Créer la carte avec le centre par défaut
+                map_obj = self.map_renderer.create_map(
+                    show_tracks, show_routes, show_wpts,
+                    cluster_waypoints=cluster_waypoints, color_per_gpx=color_per_gpx)
+
+            # Afficher avec st_folium
+            st_folium(map_obj, width=1080, height=720)
+        except Exception as e:
+            st.error(f"Impossible d'afficher la carte : {e}")
+
     def run_streamlit_ui(self) -> None:
         """Exécute l'interface Streamlit"""
         if not ST_AVAILABLE:
@@ -1089,6 +1219,29 @@ class GPXApp:
             return
 
         st.set_page_config(page_title="GEOCOUCOU", layout="wide")
+
+        # CSS pour réduire les espaces blancs
+        st.markdown("""
+        <style>
+        .st_folium {
+            margin-bottom: 0 !important;
+        }
+        .element-container {
+            margin-bottom: 0.5rem !important;
+        }
+        .stMarkdown {
+            margin-bottom: 0.5rem !important;
+        }
+        /* Réduire l'espace après la carte */
+        div[data-testid="stVerticalBlock"] > div:has(.st_folium) {
+            margin-bottom: 0 !important;
+        }
+        /* Réduire l'espace avant le profil d'altitude */
+        div:has(h3:contains("📈 Profil d'altitude")) {
+            margin-top: 0.5rem !important;
+        }
+        </style>
+        """, unsafe_allow_html=True)
 
         # En-tête avec logo et titre - approche simple
         if os.path.exists("logo.jpg"):
@@ -1131,38 +1284,50 @@ class GPXApp:
                     st.session_state["selected"] = []
                     st.success("Arborescence chargée !")
 
-            # Options d'affichage
-            st.subheader("Options d'affichage")
-            show_tracks = st.checkbox("Afficher les pistes", value=True)
-            show_routes = st.checkbox("Afficher les routes", value=True)
-            show_wpts = st.checkbox(
-                "Afficher les points d'intérêt", value=True)
+            # Formulaire pour contrôler l'affichage
+            with st.form("map_controls_form"):
+                st.subheader("Options d'affichage")
+                show_tracks = st.checkbox("Afficher les pistes", value=True)
+                show_routes = st.checkbox("Afficher les routes", value=True)
+                show_wpts = st.checkbox(
+                    "Afficher les points d'intérêt", value=True)
 
-            # Option pour la coloration
-            color_per_gpx = st.checkbox("Une couleur par GPX", value=False,
-                                        help="Si coché, chaque fichier GPX aura sa propre couleur. Sinon, une couleur par dossier.")
+                # Option pour la coloration
+                color_per_gpx = st.checkbox("Une couleur par GPX", value=False,
+                                            help="Si coché, chaque fichier GPX aura sa propre couleur. Sinon, une couleur par dossier.")
 
-            # Sauvegarder dans session_state pour persistance
-            st.session_state["color_per_gpx"] = color_per_gpx
+                # Option pour contrôler l'agrégation des waypoints
+                if show_wpts:
+                    cluster_waypoints = st.checkbox(
+                        "Agréger les waypoints (bulles de regroupement)",
+                        value=True,
+                        help="Désactivez pour voir tous les waypoints individuellement même au zoom faible"
+                    )
+                    st.session_state["cluster_waypoints"] = cluster_waypoints
 
-            # Option pour contrôler l'agrégation des waypoints
-            if show_wpts:
-                st.session_state["cluster_waypoints"] = st.checkbox(
-                    "Agréger les waypoints (bulles de regroupement)",
-                    value=True,
-                    help="Désactivez pour voir tous les waypoints individuellement même au zoom faible"
-                )
+                # Sauvegarder dans session_state pour persistance
+                st.session_state["color_per_gpx"] = color_per_gpx
 
-            # Arborescence des dossiers
-            if "tree" in st.session_state:
-                st.subheader("Arborescence")
-                self.tree_builder.render_tree(
-                    st.session_state["tree"], st.session_state["selected"])
+                # Arborescence des dossiers
+                if "tree" in st.session_state:
+                    st.subheader("Arborescence")
+                    # Utiliser la sélection actuelle pour l'affichage
+                    current_selected = st.session_state.get("selected", [])
+                    self.tree_builder.render_tree(
+                        st.session_state["tree"], current_selected)
 
-                if st.button("🗺️ Afficher la carte", type="secondary"):
-                    if not st.session_state["selected"]:
+                # Bouton de soumission du formulaire (toujours présent)
+                submitted = st.form_submit_button(
+                    "🗺️ Afficher la carte", type="secondary")
+                if submitted:
+                    if not st.session_state.get("selected", []):
                         st.error("Veuillez sélectionner au moins un dossier.")
                     else:
+                        # Sauvegarder les options d'affichage dans session_state
+                        st.session_state["show_tracks"] = show_tracks
+                        st.session_state["show_routes"] = show_routes
+                        st.session_state["show_wpts"] = show_wpts
+
                         # Nettoyer et traiter les données
                         self.processor.process_folders(
                             st.session_state["selected"])
@@ -1172,15 +1337,8 @@ class GPXApp:
                         st.session_state["routes_data"] = self.processor.routes
                         st.session_state["waypoints_data"] = self.processor.waypoints
 
-                        # Génération de la carte
-                        cluster_waypoints = st.session_state.get(
-                            "cluster_waypoints", True)
-                        color_per_gpx = st.session_state.get(
-                            "color_per_gpx", False)
-                        map_obj = self.map_renderer.create_map(
-                            show_tracks, show_routes, show_wpts, cluster_waypoints=cluster_waypoints, color_per_gpx=color_per_gpx)
-                        self.map_renderer.save_map(
-                            map_obj, "gpx_library_map.html")
+                        # Marquer qu'il faut centrer sur les traces
+                        st.session_state["center_on_tracks"] = True
 
                         # Génération du CSV
                         self.map_renderer.generate_csv(
@@ -1191,6 +1349,20 @@ class GPXApp:
 
         # Zone principale - Affichage de la carte
         if st.session_state.get("show_map", False):
+            # Restaurer les données GPX depuis session_state AVANT toute autre opération
+            if "tracks_data" in st.session_state:
+                self.processor.tracks = st.session_state["tracks_data"]
+            if "routes_data" in st.session_state:
+                self.processor.routes = st.session_state["routes_data"]
+            if "waypoints_data" in st.session_state:
+                self.processor.waypoints = st.session_state["waypoints_data"]
+
+            # Vérifier qu'il y a des données à afficher
+            if not self.processor.tracks and not self.processor.routes and not self.processor.waypoints:
+                st.warning(
+                    "Aucune donnée GPX à afficher. Veuillez d'abord charger l'arborescence et cliquer sur 'Afficher la carte'.")
+                return
+
             # Recherche géographique discrète
             col1, col2 = st.columns([4, 1])
 
@@ -1203,37 +1375,21 @@ class GPXApp:
             with col2:
                 if st.button("🔍", type="secondary", help="Rechercher et centrer sur ce lieu"):
                     if search_location:
-                        # Retraiter les GPX pour s'assurer qu'ils sont affichés
-                        self.processor.process_folders(
-                            st.session_state["selected"])
-
-                        # Sauvegarder les données dans session_state pour le bandeau
-                        st.session_state["tracks_data"] = self.processor.tracks
-                        st.session_state["routes_data"] = self.processor.routes
-                        st.session_state["waypoints_data"] = self.processor.waypoints
-
-                        # Régénérer la carte avec le nouveau centre
-                        cluster_waypoints = st.session_state.get(
-                            "cluster_waypoints", True)
-                        color_per_gpx = st.session_state.get(
-                            "color_per_gpx", False)
-                        map_obj = self.map_renderer.create_map(
-                            show_tracks, show_routes, show_wpts, search_location, cluster_waypoints=cluster_waypoints, color_per_gpx=color_per_gpx
-                        )
-                        self.map_renderer.save_map(
-                            map_obj, "gpx_library_map.html")
-                        st.success(f"Centré sur : {search_location}")
-                        st.rerun()
+                        # Géocoder le lieu pour obtenir les coordonnées
+                        coords = self.map_renderer.geocode_location(
+                            search_location)
+                        if coords:
+                            # Stocker les coordonnées pour centrer la carte
+                            st.session_state["search_center"] = coords
+                            st.success(f"Centré sur : {search_location}")
+                            st.rerun()
+                        else:
+                            st.error(f"Lieu non trouvé : {search_location}")
                     else:
                         st.warning("Veuillez saisir un lieu")
 
-            # Affichage de la carte
-            try:
-                with open("gpx_library_map.html", "r", encoding="utf-8") as f:
-                    html_content = f.read()
-                st.components.v1.html(html_content, height=600, scrolling=True)
-            except Exception as e:
-                st.error(f"Impossible d'afficher la carte : {e}")
+            # Fragment pour la carte (évite les rechargements automatiques)
+            self._render_map_fragment()
 
             # Bandeau horizontal pour le profil d'altitude (séparé de la carte)
             st.markdown("---")
