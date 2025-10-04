@@ -188,6 +188,7 @@ class GPXProcessor:
             'camping': '⛺', 'camp': '⛺',
             'bed': '🛏️', 'lit': '🛏️', 'chambre': '🛏️',
             'gite': '🏠', 'gîte': '🏠', 'gites': '🏠',
+            'lodging': '🏨', 'hébergement': '🏨', 'hebergement': '🏨',
 
             # Shopping
             'shop': '🛍️', 'magasin': '🛍️', 'boutique': '🛍️',
@@ -241,6 +242,7 @@ class GPXProcessor:
             'mosque': '🕌', 'mosquée': '🕌', 'mosquee': '🕌',
             'château': '🏰', 'chateau': '🏰', 'castle': '🏰',
             'tour': '🗼', 'tower': '🗼',
+            'moulin': '🏠', 'moulins': '🏠', 'mill': '🏠', 'windmill': '🏠',
 
             # Services
             'hospital': '🏥', 'hôpital': '🏥', 'hopital': '🏥',
@@ -395,12 +397,15 @@ class GPXProcessor:
             'snowy': '❄️', 'snow': '❄️', 'winter': '❄️',
             'windy': '💨', 'wind': '💨', 'breeze': '💨',
             'storm': '⛈️', 'thunderstorm': '⛈️', 'lightning': '⛈️',
+            'orage': '⛈️', 'orages': '⛈️', 'stormy': '⛈️',
 
             # Icônes de temps et horaires
             'time': '⏰', 'clock': '⏰', 'hour': '⏰',
             'schedule': '📅', 'calendar': '📅', 'date': '📅',
             'open': '🟢', 'closed': '🔴', 'available': '🟢',
             'busy': '🔴', 'occupied': '🔴', 'free': '🟢',
+            'départ': '🟢', 'depart': '🟢', 'start': '🟢', 'début': '🟢', 'debut': '🟢',
+            'arrivée': '🏁', 'arrivee': '🏁', 'arrival': '🏁', 'fin': '🏁', 'finish': '🏁',
 
             # Icônes de qualité et évaluation
             'excellent': '⭐', 'good': '👍', 'average': '👌',
