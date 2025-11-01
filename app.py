@@ -1392,6 +1392,23 @@ class GPXApp:
                     else:
                         st.warning("Veuillez saisir un lieu")
 
+            # CSS pour limiter la hauteur de l'iframe de la carte
+            st.markdown("""
+            <style>
+            iframe[data-testid="stCustomComponentV1"] {
+                height: 720px !important;
+                max-height: 720px !important;
+            }
+            div.stElementContainer[data-stale="false"] iframe[data-testid="stCustomComponentV1"] {
+                height: 720px !important;
+                max-height: 720px !important;
+            }
+            div.stVerticalBlock[data-testid="stVerticalBlock"] {
+                height: auto !important;
+            }
+            </style>
+            """, unsafe_allow_html=True)
+            
             # Fragment pour la carte (évite les rechargements automatiques)
             self._render_map_fragment()
 
