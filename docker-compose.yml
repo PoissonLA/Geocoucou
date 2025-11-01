@@ -1,0 +1,30 @@
+version: '3.8'
+
+services:
+  visu-gpx:
+    build: .
+    container_name: visu-gpx
+    ports:
+      - "8501:8501"
+    volumes:
+      # Monter votre répertoire de GPX depuis Synology
+      # Modifiez /volume1/docker/gpx selon votre configuration
+      - /volume1/docker/gpx:/data/gpx:ro
+      # Optionnel : persister les données de l'application (logs, etc.)
+      - ./data:/app/data
+    environment:
+      - STREAMLIT_SERVER_PORT=8501
+      - STREAMLIT_SERVER_ADDRESS=0.0.0.0
+      - STREAMLIT_SERVER_HEADLESS=true
+      - STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
+      # Chemin par défaut pour les fichiers GPX (doit correspondre au volume monté)
+      - GPX_ROOT=/data/gpx
+    restart: unless-stopped
+    # Limites de ressources (ajustez selon vos besoins)
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+        reservations:
+          memory: 512M
+

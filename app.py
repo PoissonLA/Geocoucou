@@ -1275,8 +1275,10 @@ class GPXApp:
             st.header("Contenu")
 
             # Configuration du dossier
+            # Utiliser la variable d'environnement GPX_ROOT si disponible, sinon le dernier dossier utilisé
             last_folder = self.data_manager.load_last_folder()
-            root_folder = st.text_input("Dossier racine", last_folder)
+            default_folder = os.environ.get("GPX_ROOT") or last_folder or ""
+            root_folder = st.text_input("Dossier racine", default_folder)
 
             if st.button("📁 Charger l'arborescence", type="secondary"):
                 if not os.path.isdir(root_folder):
