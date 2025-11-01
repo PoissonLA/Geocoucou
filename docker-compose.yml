@@ -18,7 +18,7 @@ services:
       - STREAMLIT_SERVER_HEADLESS=true
       - STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
       # Chemin par défaut pour les fichiers GPX (doit correspondre au volume monté)
-      - GPX_ROOT=/data/gpx
+      - GPX_ROOT=/volume1/carte
     restart: unless-stopped
     # Limites de ressources (ajustez selon vos besoins)
     deploy:
