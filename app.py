@@ -1348,19 +1348,33 @@ class GPXApp:
         with st.sidebar:
             st.header("Contenu")
 
-            # Configuration du dossier
-            last_folder = self.data_manager.load_last_folder()
-            root_folder = st.text_input("Dossier racine", last_folder)
+            # Déterminer le mode (local ou hébergé)
+            default_root_folder = os.environ.get("GPX_ROOT_FOLDER")
+            is_hosted_mode = default_root_folder is not None and os.path.isdir(default_root_folder)
 
-            if st.button("📁 Charger l'arborescence", type="secondary"):
-                if not os.path.isdir(root_folder):
-                    st.error(f"Dossier introuvable : {root_folder}")
-                else:
-                    self.data_manager.save_last_folder(root_folder)
+            # Configuration du dossier
+            if is_hosted_mode:
+                # Mode hébergé : charger automatiquement depuis la racine configurée
+                root_folder = default_root_folder
+                if "tree" not in st.session_state:
                     tree = self.tree_builder.build_tree(root_folder)
                     st.session_state["tree"] = tree
                     st.session_state["selected"] = []
-                    st.success("Arborescence chargée !")
+                    st.success("Arborescence chargée automatiquement !")
+            else:
+                # Mode local : afficher le champ texte pour que l'utilisateur entre le chemin
+                last_folder = self.data_manager.load_last_folder()
+                root_folder = st.text_input("Dossier racine", last_folder)
+
+                if st.button("📁 Charger l'arborescence", type="secondary"):
+                    if not os.path.isdir(root_folder):
+                        st.error(f"Dossier introuvable : {root_folder}")
+                    else:
+                        self.data_manager.save_last_folder(root_folder)
+                        tree = self.tree_builder.build_tree(root_folder)
+                        st.session_state["tree"] = tree
+                        st.session_state["selected"] = []
+                        st.success("Arborescence chargée !")
 
             # Arborescence des dossiers
             if "tree" in st.session_state:
