@@ -1079,14 +1079,14 @@ class GPXApp:
         # Volet gauche - Contrôles
         with st.sidebar:
             # Déterminer le mode (local ou hébergé)
-                default_root_folder = os.environ.get("GPX_ROOT_FOLDER")
+            default_root_folder = os.environ.get("GPX_ROOT_FOLDER")
             is_hosted_mode = default_root_folder is not None and os.path.isdir(default_root_folder)
             
             # Afficher les informations utilisateur et déconnexion en mode hébergé
             if is_hosted_mode and st.session_state.get("authenticated"):
-                    user_name = st.session_state.get('name', st.session_state.get('username', 'Utilisateur'))
-                    with st.expander(f"👤 {user_name}", expanded=False):
-                        st.markdown(f"**Connecté en tant que :** {user_name}")
+                user_name = st.session_state.get('name', st.session_state.get('username', 'Utilisateur'))
+                with st.expander(f"👤 {user_name}", expanded=False):
+                    st.markdown(f"**Connecté en tant que :** {user_name}")
                         config_file = os.environ.get("GPX_AUTH_CONFIG", "config.yaml")
                         if os.path.exists(config_file) and AUTH_AVAILABLE:
                             try:
