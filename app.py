@@ -1087,28 +1087,28 @@ class GPXApp:
                 user_name = st.session_state.get('name', st.session_state.get('username', 'Utilisateur'))
                 with st.expander(f"👤 {user_name}", expanded=False):
                     st.markdown(f"**Connecté en tant que :** {user_name}")
-                        config_file = os.environ.get("GPX_AUTH_CONFIG", "config.yaml")
-                        if os.path.exists(config_file) and AUTH_AVAILABLE:
-                            try:
-                                with open(config_file, 'r') as file:
-                                    config = yaml.load(file, Loader=yaml.SafeLoader)
-                                authenticator = stauth.Authenticate(
-                                    config['credentials'],
-                                    config['cookie']['name'],
-                                    config['cookie']['key'],
-                                    config['cookie']['expiry_days']
-                                )
-                                authenticator.logout('Déconnexion', 'sidebar', key='logout_button')
-                            except Exception:
-                                if st.button("🚪 Déconnexion", type="secondary"):
-                                    for key in list(st.session_state.keys()):
-                                        del st.session_state[key]
-                                    st.rerun()
-                        else:
+                    config_file = os.environ.get("GPX_AUTH_CONFIG", "config.yaml")
+                    if os.path.exists(config_file) and AUTH_AVAILABLE:
+                        try:
+                            with open(config_file, 'r') as file:
+                                config = yaml.load(file, Loader=yaml.SafeLoader)
+                            authenticator = stauth.Authenticate(
+                                config['credentials'],
+                                config['cookie']['name'],
+                                config['cookie']['key'],
+                                config['cookie']['expiry_days']
+                            )
+                            authenticator.logout('Déconnexion', 'sidebar', key='logout_button')
+                        except Exception:
                             if st.button("🚪 Déconnexion", type="secondary"):
                                 for key in list(st.session_state.keys()):
                                     del st.session_state[key]
                                 st.rerun()
+                    else:
+                        if st.button("🚪 Déconnexion", type="secondary"):
+                            for key in list(st.session_state.keys()):
+                                del st.session_state[key]
+                            st.rerun()
             elif is_hosted_mode and not st.session_state.get("authenticated", False):
                 # Afficher le formulaire de login dans la sidebar si non authentifié
                 self._render_login_in_sidebar()
