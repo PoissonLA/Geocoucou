@@ -4,20 +4,28 @@ import sys
 import argparse
 import tempfile
 import json
+import yaml
 from dataclasses import dataclass
 from typing import List, Dict, Optional, Tuple
 from pathlib import Path
 
 ST_AVAILABLE = False
+AUTH_AVAILABLE = False
 try:
     import streamlit as st
     from streamlit_folium import st_folium
     import streamlit.components.v1 as components
     ST_AVAILABLE = True
+    try:
+        import streamlit_authenticator as stauth
+        AUTH_AVAILABLE = True
+    except Exception:
+        stauth = None
 except Exception:
     st = None
     st_folium = None
     components = None
+    stauth = None
 
 try:
     import gpxpy
@@ -711,10 +719,10 @@ class GPXProcessor:
             all_gpx_files.add(wpt.file_path)
 
         colors = ['blue', 'green', 'red', 'orange', 'purple',
-                  'darkred', 'crimson', 'beige', 'darkblue', 'darkgreen',
-                  'cadetblue', 'darkpurple', 'white', 'pink', 'lightblue',
-                  'lightgreen', 'gray', 'black', 'lightgray', 'darkorange',
-                  'lime', 'teal', 'navy', 'maroon', 'olive', 'aqua', 'fuchsia']
+                  'darkred', 'crimson', 'darkblue', 'darkgreen',
+                  'cadetblue', 'darkpurple', 'pink', 'darkorange',
+                  'lime', 'teal', 'navy', 'maroon', 'olive', 'fuchsia',
+                  'chocolate', 'indigo', 'tomato', 'gold', 'violet', 'coral', 'salmon']
         return {gpx_file: colors[i % len(colors)] for i, gpx_file in enumerate(sorted(all_gpx_files))}
 
 
@@ -1224,6 +1232,77 @@ class GPXApp:
         self.data_manager = DataManager()
         self.tree_builder = TreeBuilder()
 
+    def _check_authentication(self) -> bool:
+        """Vérifie l'authentification en mode hébergé. Retourne True si authentifié."""
+        if not ST_AVAILABLE or not AUTH_AVAILABLE:
+            return True
+        
+        default_root_folder = os.environ.get("GPX_ROOT_FOLDER")
+        is_hosted_mode = default_root_folder is not None and os.path.isdir(default_root_folder)
+        
+        if not is_hosted_mode:
+            return True
+        
+        if st.session_state.get("authenticated", False):
+            return True
+        
+        config_file = os.environ.get("GPX_AUTH_CONFIG", "config.yaml")
+        
+        if not os.path.exists(config_file):
+            st.error(f"Fichier de configuration d'authentification introuvable : {config_file}")
+            st.info("Créez un fichier config.yaml avec la structure suivante :")
+            st.code("""
+credentials:
+    usernames:
+        username1:
+            email: user1@example.com
+            name: User One
+            password: $2b$12$hashed_password_here
+        username2:
+            email: user2@example.com
+            name: User Two
+            password: $2b$12$hashed_password_here
+cookie:
+    expiry_days: 30
+    key: some_signature_key
+    name: geocoucou_auth_cookie
+preauthorized:
+    emails:
+        - user1@example.com
+            """, language="yaml")
+            return False
+        
+        try:
+            with open(config_file, 'r') as file:
+                config = yaml.load(file, Loader=yaml.SafeLoader)
+            
+            authenticator = stauth.Authenticate(
+                config['credentials'],
+                config['cookie']['name'],
+                config['cookie']['key'],
+                config['cookie']['expiry_days'],
+                config.get('preauthorized', {})
+            )
+            
+            name, authentication_status, username = authenticator.login('Connexion', 'main')
+            
+            if authentication_status == False:
+                st.error('Nom d\'utilisateur ou mot de passe incorrect')
+                return False
+            elif authentication_status == None:
+                st.warning('Veuillez saisir vos identifiants')
+                return False
+            elif authentication_status:
+                st.session_state["authenticated"] = True
+                st.session_state["username"] = username
+                st.session_state["name"] = name
+                return True
+        except Exception as e:
+            st.error(f"Erreur lors de l'authentification : {e}")
+            return False
+        
+        return False
+
     def run_cli(self, folders: List[str], map_out: str, csv_out: str,
                 show_tracks: bool, show_routes: bool, show_wpts: bool) -> int:
         """Exécute l'application en mode CLI"""
@@ -1297,6 +1376,10 @@ class GPXApp:
             return
 
         st.set_page_config(page_title="GEOCOUCOU", layout="wide")
+        
+        # Authentification en mode hébergé
+        if not self._check_authentication():
+            return
 
         # CSS pour réduire les espaces blancs
         st.markdown("""
@@ -1346,11 +1429,39 @@ class GPXApp:
 
         # Volet gauche - Contrôles
         with st.sidebar:
-            st.header("Contenu")
-
             # Déterminer le mode (local ou hébergé)
             default_root_folder = os.environ.get("GPX_ROOT_FOLDER")
             is_hosted_mode = default_root_folder is not None and os.path.isdir(default_root_folder)
+            
+            # Afficher les informations utilisateur et déconnexion en mode hébergé
+            if is_hosted_mode and st.session_state.get("authenticated"):
+                st.markdown(f"**Connecté en tant que :** {st.session_state.get('name', st.session_state.get('username', 'Utilisateur'))}")
+                config_file = os.environ.get("GPX_AUTH_CONFIG", "config.yaml")
+                if os.path.exists(config_file) and AUTH_AVAILABLE:
+                    try:
+                        with open(config_file, 'r') as file:
+                            config = yaml.load(file, Loader=yaml.SafeLoader)
+                        authenticator = stauth.Authenticate(
+                            config['credentials'],
+                            config['cookie']['name'],
+                            config['cookie']['key'],
+                            config['cookie']['expiry_days'],
+                            config.get('preauthorized', {})
+                        )
+                        authenticator.logout('Déconnexion', 'sidebar', key='logout_button')
+                    except Exception:
+                        if st.button("🚪 Déconnexion", type="secondary"):
+                            for key in list(st.session_state.keys()):
+                                del st.session_state[key]
+                            st.rerun()
+                else:
+                    if st.button("🚪 Déconnexion", type="secondary"):
+                        for key in list(st.session_state.keys()):
+                            del st.session_state[key]
+                        st.rerun()
+                st.markdown("---")
+            
+            st.header("Contenu")
 
             # Configuration du dossier
             if is_hosted_mode:
