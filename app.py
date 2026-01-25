@@ -1280,8 +1280,7 @@ preauthorized:
                 config['credentials'],
                 config['cookie']['name'],
                 config['cookie']['key'],
-                config['cookie']['expiry_days'],
-                config.get('preauthorized', {})
+                config['cookie']['expiry_days']
             )
             
             name, authentication_status, username = authenticator.login('Connexion', 'main')
@@ -1445,8 +1444,7 @@ preauthorized:
                             config['credentials'],
                             config['cookie']['name'],
                             config['cookie']['key'],
-                            config['cookie']['expiry_days'],
-                            config.get('preauthorized', {})
+                            config['cookie']['expiry_days']
                         )
                         authenticator.logout('Déconnexion', 'sidebar', key='logout_button')
                     except Exception:
