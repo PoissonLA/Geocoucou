@@ -914,13 +914,10 @@ class GPXApp:
         config_file = os.environ.get("GPX_AUTH_CONFIG", "config.yaml")
         
         if not os.path.exists(config_file):
-            st.sidebar.error(f"Fichier de configuration introuvable : {config_file}")
             return
         
-        with st.sidebar:
-            st.markdown("---")
-            st.subheader("🔐 Connexion")
-            
+        # Utiliser un expander pour le login (volet déroulant)
+        with st.expander("🔐 Connexion", expanded=False):
             try:
                 with open(config_file, 'r') as file:
                     config = yaml.load(file, Loader=yaml.SafeLoader)
@@ -947,10 +944,10 @@ class GPXApp:
                             del st.session_state["tree_root"]
                         st.rerun()
                     elif st.session_state["authentication_status"] == False:
-                        st.sidebar.error('Nom d\'utilisateur ou mot de passe incorrect')
-                        st.sidebar.info('💡 **Important** : Utilisez le **username** (la clé dans config.yaml sous "usernames"), pas le nom complet ni l\'email.')
+                        st.error('Nom d\'utilisateur ou mot de passe incorrect')
+                        st.info('💡 **Important** : Utilisez le **username** (la clé dans config.yaml sous "usernames"), pas le nom complet ni l\'email.')
             except Exception as e:
-                st.sidebar.error(f"Erreur lors de l'authentification : {e}")
+                st.error(f"Erreur lors de l'authentification : {e}")
 
     def run_cli(self, folders: List[str], map_out: str, csv_out: str,
                 show_tracks: bool, show_routes: bool, show_wpts: bool) -> int:
