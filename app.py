@@ -1283,7 +1283,7 @@ preauthorized:
                 config['cookie']['expiry_days']
             )
             
-            name, authentication_status, username = authenticator.login('Connexion', 'main')
+            name, authentication_status, username = authenticator.login(location='main')
             
             if authentication_status == False:
                 st.error('Nom d\'utilisateur ou mot de passe incorrect')
