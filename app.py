@@ -917,19 +917,22 @@ class GPXApp:
             return
         
         # Utiliser un expander pour le login (volet déroulant)
-        with st.expander("🔐 Connexion", expanded=False):
-            try:
-                with open(config_file, 'r') as file:
-                    config = yaml.load(file, Loader=yaml.SafeLoader)
-                
-                authenticator = stauth.Authenticate(
-                    config['credentials'],
-                    config['cookie']['name'],
-                    config['cookie']['key'],
-                    config['cookie']['expiry_days']
-                )
-                
-                authenticator.login(location='sidebar')
+        # Le formulaire sera créé dans l'expander
+        try:
+            with open(config_file, 'r') as file:
+                config = yaml.load(file, Loader=yaml.SafeLoader)
+            
+            authenticator = stauth.Authenticate(
+                config['credentials'],
+                config['cookie']['name'],
+                config['cookie']['key'],
+                config['cookie']['expiry_days']
+            )
+            
+            # Créer l'expander et mettre le login dedans
+            with st.expander("🔐 Connexion", expanded=False):
+                # Utiliser location='main' pour que le formulaire s'affiche dans l'expander
+                authenticator.login(location='main')
                 
                 if 'authentication_status' in st.session_state:
                     if st.session_state["authentication_status"]:
@@ -946,7 +949,8 @@ class GPXApp:
                     elif st.session_state["authentication_status"] == False:
                         st.error('Nom d\'utilisateur ou mot de passe incorrect')
                         st.info('💡 **Important** : Utilisez le **username** (la clé dans config.yaml sous "usernames"), pas le nom complet ni l\'email.')
-            except Exception as e:
+        except Exception as e:
+            with st.expander("🔐 Connexion", expanded=False):
                 st.error(f"Erreur lors de l'authentification : {e}")
 
     def run_cli(self, folders: List[str], map_out: str, csv_out: str,
