@@ -1283,19 +1283,21 @@ preauthorized:
                 config['cookie']['expiry_days']
             )
             
-            name, authentication_status, username = authenticator.login(location='main')
+            authenticator.login(location='main')
             
-            if authentication_status == False:
-                st.error('Nom d\'utilisateur ou mot de passe incorrect')
-                return False
-            elif authentication_status == None:
-                st.warning('Veuillez saisir vos identifiants')
-                return False
-            elif authentication_status:
-                st.session_state["authenticated"] = True
-                st.session_state["username"] = username
-                st.session_state["name"] = name
-                return True
+            if 'authentication_status' in st.session_state:
+                if st.session_state["authentication_status"]:
+                    st.session_state["authenticated"] = True
+                    if 'name' in st.session_state:
+                        st.session_state["name"] = st.session_state["name"]
+                    if 'username' in st.session_state:
+                        st.session_state["username"] = st.session_state["username"]
+                    return True
+                elif st.session_state["authentication_status"] == False:
+                    st.error('Nom d\'utilisateur ou mot de passe incorrect')
+                    return False
+            
+            return False
         except Exception as e:
             st.error(f"Erreur lors de l'authentification : {e}")
             return False
