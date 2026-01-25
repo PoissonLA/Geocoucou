@@ -874,83 +874,83 @@ class GPXApp:
         self.data_manager = DataManager()
         self.tree_builder = TreeBuilder()
 
-    def _check_authentication(self) -> bool:
-        """Vérifie l'authentification en mode hébergé. Retourne True si authentifié."""
+    def _check_authentication_state(self) -> None:
+        """Vérifie l'état d'authentification sans afficher le formulaire"""
         if not ST_AVAILABLE or not AUTH_AVAILABLE:
-            return True
+            return
         
         default_root_folder = os.environ.get("GPX_ROOT_FOLDER")
         is_hosted_mode = default_root_folder is not None and os.path.isdir(default_root_folder)
         
         if not is_hosted_mode:
-            return True
+            return
         
         if st.session_state.get("authenticated", False):
-            return True
+            return
+        
+        if 'authentication_status' in st.session_state and st.session_state["authentication_status"]:
+            st.session_state["authenticated"] = True
+            if 'name' in st.session_state:
+                st.session_state["name"] = st.session_state["name"]
+            if 'username' in st.session_state:
+                st.session_state["username"] = st.session_state["username"]
+            if "tree" in st.session_state:
+                del st.session_state["tree"]
+            if "tree_root" in st.session_state:
+                del st.session_state["tree_root"]
+            st.rerun()
+
+    def _render_login_in_sidebar(self) -> None:
+        """Affiche le formulaire de login dans la sidebar"""
+        default_root_folder = os.environ.get("GPX_ROOT_FOLDER")
+        is_hosted_mode = default_root_folder is not None and os.path.isdir(default_root_folder)
+        
+        if not is_hosted_mode or not AUTH_AVAILABLE:
+            return
+        
+        if st.session_state.get("authenticated", False):
+            return
         
         config_file = os.environ.get("GPX_AUTH_CONFIG", "config.yaml")
         
         if not os.path.exists(config_file):
-            st.error(f"Fichier de configuration d'authentification introuvable : {config_file}")
-            st.info("Créez un fichier config.yaml avec la structure suivante :")
-            st.code("""
-credentials:
-    usernames:
-        username1:
-            email: user1@example.com
-            name: User One
-            password: $2b$12$hashed_password_here
-        username2:
-            email: user2@example.com
-            name: User Two
-            password: $2b$12$hashed_password_here
-cookie:
-    expiry_days: 30
-    key: some_signature_key
-    name: geocoucou_auth_cookie
-preauthorized:
-    emails:
-        - user1@example.com
-            """, language="yaml")
-            return False
+            st.sidebar.error(f"Fichier de configuration introuvable : {config_file}")
+            return
         
-        try:
-            with open(config_file, 'r') as file:
-                config = yaml.load(file, Loader=yaml.SafeLoader)
+        with st.sidebar:
+            st.markdown("---")
+            st.subheader("🔐 Connexion")
             
-            authenticator = stauth.Authenticate(
-                config['credentials'],
-                config['cookie']['name'],
-                config['cookie']['key'],
-                config['cookie']['expiry_days']
-            )
-            
-            authenticator.login(location='main')
-            
-            if 'authentication_status' in st.session_state:
-                if st.session_state["authentication_status"]:
-                    st.session_state["authenticated"] = True
-                    if 'name' in st.session_state:
-                        st.session_state["name"] = st.session_state["name"]
-                    if 'username' in st.session_state:
-                        st.session_state["username"] = st.session_state["username"]
-                    # Recharger l'arborescence pour afficher le dossier complet
-                    if "tree" in st.session_state:
-                        del st.session_state["tree"]
-                    if "tree_root" in st.session_state:
-                        del st.session_state["tree_root"]
-                    st.rerun()
-                    return True
-                elif st.session_state["authentication_status"] == False:
-                    st.error('Nom d\'utilisateur ou mot de passe incorrect')
-                    return False
-            
-            return False
-        except Exception as e:
-            st.error(f"Erreur lors de l'authentification : {e}")
-            return False
-        
-        return False
+            try:
+                with open(config_file, 'r') as file:
+                    config = yaml.load(file, Loader=yaml.SafeLoader)
+                
+                authenticator = stauth.Authenticate(
+                    config['credentials'],
+                    config['cookie']['name'],
+                    config['cookie']['key'],
+                    config['cookie']['expiry_days']
+                )
+                
+                authenticator.login(location='sidebar')
+                
+                if 'authentication_status' in st.session_state:
+                    if st.session_state["authentication_status"]:
+                        st.session_state["authenticated"] = True
+                        if 'name' in st.session_state:
+                            st.session_state["name"] = st.session_state["name"]
+                        if 'username' in st.session_state:
+                            st.session_state["username"] = st.session_state["username"]
+                        if "tree" in st.session_state:
+                            del st.session_state["tree"]
+                        if "tree_root" in st.session_state:
+                            del st.session_state["tree_root"]
+                        st.rerun()
+                    elif st.session_state["authentication_status"] == False:
+                        st.sidebar.error('Nom d\'utilisateur ou mot de passe incorrect')
+                        st.sidebar.info('💡 **Important** : Utilisez le **username** (la clé dans config.yaml sous "usernames"), pas le nom complet ni l\'email.')
+            except Exception as e:
+                st.sidebar.error(f"Erreur lors de l'authentification : {e}")
 
     def run_cli(self, folders: List[str], map_out: str, csv_out: str,
                 show_tracks: bool, show_routes: bool, show_wpts: bool) -> int:
@@ -1026,8 +1026,8 @@ preauthorized:
 
         st.set_page_config(page_title="GEOCOUCOU", layout="wide")
         
-        # Authentification en mode hébergé (ne bloque pas, mais vérifie l'état)
-        self._check_authentication()
+        # Vérifier l'état d'authentification (sans afficher le login)
+        self._check_authentication_state()
 
         # CSS pour réduire les espaces blancs
         st.markdown("""
@@ -1107,6 +1107,9 @@ preauthorized:
                             del st.session_state[key]
                         st.rerun()
                 st.markdown("---")
+            elif is_hosted_mode and not st.session_state.get("authenticated", False):
+                # Afficher le formulaire de login dans la sidebar si non authentifié
+                self._render_login_in_sidebar()
             
             st.header("Contenu")
 
