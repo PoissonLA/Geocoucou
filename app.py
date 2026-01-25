@@ -1292,6 +1292,12 @@ preauthorized:
                         st.session_state["name"] = st.session_state["name"]
                     if 'username' in st.session_state:
                         st.session_state["username"] = st.session_state["username"]
+                    # Recharger l'arborescence pour afficher le dossier complet
+                    if "tree" in st.session_state:
+                        del st.session_state["tree"]
+                    if "tree_root" in st.session_state:
+                        del st.session_state["tree_root"]
+                    st.rerun()
                     return True
                 elif st.session_state["authentication_status"] == False:
                     st.error('Nom d\'utilisateur ou mot de passe incorrect')
@@ -1378,9 +1384,8 @@ preauthorized:
 
         st.set_page_config(page_title="GEOCOUCOU", layout="wide")
         
-        # Authentification en mode hébergé
-        if not self._check_authentication():
-            return
+        # Authentification en mode hébergé (ne bloque pas, mais vérifie l'état)
+        self._check_authentication()
 
         # CSS pour réduire les espaces blancs
         st.markdown("""
@@ -1466,12 +1471,26 @@ preauthorized:
             # Configuration du dossier
             if is_hosted_mode:
                 # Mode hébergé : charger automatiquement depuis la racine configurée
-                root_folder = default_root_folder
-                if "tree" not in st.session_state:
+                # Si authentifié : accès complet, sinon : uniquement le dossier Public
+                is_authenticated = st.session_state.get("authenticated", False)
+                if is_authenticated:
+                    root_folder = default_root_folder
+                else:
+                    public_folder = os.path.join(default_root_folder, "Public")
+                    if os.path.isdir(public_folder):
+                        root_folder = public_folder
+                    else:
+                        root_folder = default_root_folder
+                
+                if "tree" not in st.session_state or st.session_state.get("tree_root") != root_folder:
                     tree = self.tree_builder.build_tree(root_folder)
                     st.session_state["tree"] = tree
+                    st.session_state["tree_root"] = root_folder
                     st.session_state["selected"] = []
-                    st.success("Arborescence chargée automatiquement !")
+                    if is_authenticated:
+                        st.success("Arborescence complète chargée automatiquement !")
+                    else:
+                        st.info("📁 Affichage du dossier Public. Connectez-vous pour accéder à toute l'arborescence.")
             else:
                 # Mode local : afficher le champ texte pour que l'utilisateur entre le chemin
                 last_folder = self.data_manager.load_last_folder()
