@@ -1310,10 +1310,36 @@ class GPXApp:
 
             with col2:
                 # Bouton pour charger le profil
-                if st.button("🔄 Charger le profil", type="secondary", disabled=not selected_track):
+                if st.button("🔄 Charger le profil", type="secondary", disabled=not selected_track, use_container_width=True):
                     if selected_track:
                         st.session_state["load_profile"] = True
                         st.session_state["profile_track_name"] = selected_track
+                
+                # Bouton pour télécharger la trace
+                if selected_track:
+                    tracks_data = st.session_state.get("tracks_data", [])
+                    # Trouver la trace correspondante
+                    track_to_download = None
+                    for track in tracks_data:
+                        if track.name == selected_track:
+                            track_to_download = track
+                            break
+                    
+                    if track_to_download and os.path.exists(track_to_download.file_path):
+                        with open(track_to_download.file_path, 'rb') as f:
+                            gpx_data = f.read()
+                        st.download_button(
+                            label="⬇️ Télécharger",
+                            data=gpx_data,
+                            file_name=os.path.basename(track_to_download.file_path),
+                            mime="application/gpx+xml",
+                            type="secondary",
+                            use_container_width=True
+                        )
+                    else:
+                        st.button("⬇️ Télécharger", disabled=True, use_container_width=True)
+                else:
+                    st.button("⬇️ Télécharger", disabled=True, use_container_width=True)
 
             # Afficher le profil seulement si demandé
             if st.session_state.get("load_profile", False) and st.session_state.get("profile_track_name"):
