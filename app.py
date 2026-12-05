@@ -498,6 +498,52 @@ class MapRenderer:
         # Centre par défaut : Clermont-Ferrand, France
         return (45.7772, 3.0870)
 
+    # Fonds de carte proposés dans le sélecteur de couches (le premier est affiché par défaut)
+    BASEMAPS = [
+        {"name": "OpenStreetMap", "tiles": "OpenStreetMap", "attr": None, "max_zoom": 19},
+        {"name": "OpenTopoMap (relief)",
+         "tiles": "https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png",
+         "attr": 'Données &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, '
+                 'SRTM | Style &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)',
+         "max_zoom": 17},
+        {"name": "IGN Plan",
+         "tiles": "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0"
+                  "&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&STYLE=normal&TILEMATRIXSET=PM"
+                  "&FORMAT=image/png&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}",
+         "attr": '&copy; <a href="https://www.ign.fr/">IGN</a> - Géoplateforme',
+         "max_zoom": 19},
+        {"name": "IGN Photos aériennes",
+         "tiles": "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0"
+                  "&LAYER=ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&TILEMATRIXSET=PM"
+                  "&FORMAT=image/jpeg&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}",
+         "attr": '&copy; <a href="https://www.ign.fr/">IGN</a> - Géoplateforme',
+         "max_zoom": 19},
+        {"name": "CyclOSM (vélo)",
+         "tiles": "https://{s}.tile-cyclosm.openstreetmap.fr/cyclosm/{z}/{x}/{y}.png",
+         "attr": '<a href="https://www.cyclosm.org">CyclOSM</a> | Données &copy; '
+                 '<a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+         "max_zoom": 20},
+        {"name": "Satellite (Esri)",
+         "tiles": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+         "attr": "Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community",
+         "max_zoom": 19},
+    ]
+
+    def _create_base_map(self, center, zoom: int) -> folium.Map:
+        """Crée la carte Folium avec tous les fonds de carte disponibles"""
+        m = folium.Map(location=center, zoom_start=zoom, tiles=None)
+        for i, basemap in enumerate(self.BASEMAPS):
+            folium.TileLayer(
+                tiles=basemap["tiles"],
+                attr=basemap["attr"],
+                name=basemap["name"],
+                max_zoom=basemap["max_zoom"],
+                overlay=False,
+                control=True,
+                show=(i == 0),
+            ).add_to(m)
+        return m
+
     def create_map(self, show_tracks: bool = True, show_routes: bool = True, show_wpts: bool = True, search_location: str = None, cluster_waypoints: bool = True, color_per_gpx: bool = False) -> folium.Map:
         """Crée une carte Folium avec les données GPX"""
         # Déterminer le centre de la carte
@@ -513,7 +559,7 @@ class MapRenderer:
             center = self.get_center_point()
             zoom = 6  # Vue très large par défaut
 
-        m = folium.Map(location=center, zoom_start=zoom)
+        m = self._create_base_map(center, zoom)
 
         if show_wpts:
             if cluster_waypoints:
@@ -524,7 +570,8 @@ class MapRenderer:
                     disable_clustering_at_zoom=10,  # Zoom à partir duquel on n'agrège plus
                     spiderfy_on_max_zoom=True,  # Séparer les marqueurs au zoom max
                     show_coverage_on_hover=False,  # Ne pas montrer la zone de couverture
-                    zoom_to_bounds_on_click=True  # Zoomer sur les bounds du cluster
+                    zoom_to_bounds_on_click=True,  # Zoomer sur les bounds du cluster
+                    control=False  # Ne pas lister le cluster dans le sélecteur de couches
                 ).add_to(m)
             else:
                 # Pas de clustering - tous les waypoints visibles individuellement
@@ -599,6 +646,9 @@ class MapRenderer:
                     )
                 ).add_to(marker_cluster)
 
+        # Sélecteur de fond de carte (en haut à droite de la carte)
+        folium.LayerControl(position='topright', collapsed=True).add_to(m)
+
         return m
 
     def create_map_with_center(self, show_tracks: bool = True, show_routes: bool = True, show_wpts: bool = True, center_coords: Tuple[float, float] = None, cluster_waypoints: bool = True, color_per_gpx: bool = False) -> folium.Map:
@@ -611,7 +661,7 @@ class MapRenderer:
             center = self.get_center_point()
             zoom = 6  # Vue très large par défaut
 
-        m = folium.Map(location=center, zoom_start=zoom)
+        m = self._create_base_map(center, zoom)
 
         if show_wpts:
             if cluster_waypoints:
@@ -622,7 +672,8 @@ class MapRenderer:
                     disable_clustering_at_zoom=10,  # Zoom à partir duquel on n'agrège plus
                     spiderfy_on_max_zoom=True,  # Séparer les marqueurs au zoom max
                     show_coverage_on_hover=False,  # Ne pas montrer la zone de couverture
-                    zoom_to_bounds_on_click=True  # Zoomer sur les bounds du cluster
+                    zoom_to_bounds_on_click=True,  # Zoomer sur les bounds du cluster
+                    control=False  # Ne pas lister le cluster dans le sélecteur de couches
                 ).add_to(m)
             else:
                 # Pas de clustering - tous les waypoints visibles individuellement
@@ -689,6 +740,9 @@ class MapRenderer:
                         icon_anchor=(10, 10)
                     )
                 ).add_to(marker_cluster)
+
+        # Sélecteur de fond de carte (en haut à droite de la carte)
+        folium.LayerControl(position='topright', collapsed=True).add_to(m)
 
         return m
 
