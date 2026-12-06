@@ -1,0 +1,143 @@
+{% extends "base.html" %}
+{% block scripts %}
+  <script src="{{ url_for('static', filename='vendor/leaflet/leaflet.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='vendor/markercluster/leaflet.markercluster.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+{% endblock %}
+{% block topbar %}
+  {% if full_access %}
+  <div id="status" hx-get="{{ url_for('main.status') }}" hx-trigger="load" hx-swap="outerHTML"></div>
+  {% elif not local_mode %}
+  <span class="hint">Traces publiques — connectez-vous pour voir toute la bibliothèque.</span>
+  {% endif %}
+{% endblock %}
+{% block body %}
+<script type="application/json" id="map-config">{{ map_config | tojson }}</script>
+<div class="layout">
+  <aside class="sidebar">
+    <form id="filters" hx-get="{{ url_for('main.results') }}" hx-target="#results"
+          hx-trigger="load, change delay:150ms, input delay:400ms from:.js-live, submit, library-changed from:body"
+          hx-sync="this:replace">
+      <input type="search" name="q" class="js-live search" placeholder="Rechercher (nom, lieu, étiquette…)" autocomplete="off">
+
+      <details class="panel" open>
+        <summary>Dossiers <button type="button" class="link small" id="folders-clear">Tout décocher</button></summary>
+        <p class="hint">Aucun dossier coché : toute la bibliothèque{% if not full_access %} publique{% endif %}.</p>
+        <div id="tree" class="tree" data-url="{{ url_for('main.tree') }}"></div>
+      </details>
+
+      <details class="panel" open>
+        <summary>Étiquettes
+          <select name="tag_mode" class="small" title="Combinaison des étiquettes cochées">
+            <option value="all">toutes</option>
+            <option value="any">au moins une</option>
+          </select>
+        </summary>
+        <div id="tags" class="tags" data-url="{{ url_for('main.tags') }}">
+          {% with selected=[] %}{% include "partials/tags.html" %}{% endwith %}
+        </div>
+      </details>
+
+      <details class="panel">
+        <summary>Critères</summary>
+        <div class="grid2">
+          <label>Distance min (km)<input name="min_km" type="number" min="0" step="any"></label>
+          <label>max<input name="max_km" type="number" min="0" step="any"></label>
+          <label>D+ min (m)<input name="min_gain" type="number" min="0" step="any"></label>
+          <label>max<input name="max_gain" type="number" min="0" step="any"></label>
+          <label>Altitude max ≥ (m)<input name="min_alt" type="number" step="any"></label>
+          <label>≤<input name="max_alt" type="number" step="any"></label>
+          <label>Du<input name="date_from" type="date"></label>
+          <label>au<input name="date_to" type="date"></label>
+        </div>
+        <label>Tri
+          <select name="order">
+            <option value="date">Date (récentes d'abord)</option>
+            <option value="date_asc">Date (anciennes d'abord)</option>
+            <option value="path">Dossier et nom</option>
+            <option value="length">Distance</option>
+            <option value="gain">Dénivelé</option>
+          </select>
+        </label>
+        <button type="reset" class="link small">Tout effacer</button>
+      </details>
+    </form>
+
+    <details class="panel" id="display">
+      <summary>Affichage</summary>
+      <label><input type="checkbox" data-display="tracks" checked> Traces</label>
+      <label><input type="checkbox" data-display="routes" checked> Routes</label>
+      <label><input type="checkbox" data-display="waypoints" checked> Points d'intérêt</label>
+      <label><input type="checkbox" data-display="cluster" checked> Regrouper les points d'intérêt</label>
+      <label>Couleur
+        <select data-display="color">
+          <option value="folder">par dossier</option>
+          <option value="file">par fichier</option>
+        </select>
+      </label>
+    </details>
+
+    {% if full_access %}
+    <details class="panel">
+      <summary>Ajouter des traces</summary>
+      <form hx-post="{{ url_for('main.upload') }}" hx-encoding="multipart/form-data"
+            hx-target="#upload-msg" hx-disabled-elt="find button" class="stack">
+        <label>Dossier
+          <select name="folder" class="js-folders" required>
+            {% for f in folders %}<option value="{{ f }}">{{ f or "(racine)" }}</option>{% endfor %}
+          </select>
+        </label>
+        <label>Fichiers GPX (max {{ max_upload_mb }} Mo chacun)
+          <input type="file" name="files" accept=".gpx,application/gpx+xml" multiple required>
+        </label>
+        <label>Étiquettes (séparées par des virgules)
+          <input name="tags" list="known-tags" autocomplete="off">
+        </label>
+        <button type="submit" class="primary">Envoyer</button>
+        <p class="hint">Les fichiers sont enregistrés tels quels ; un nom déjà pris devient « nom (2).gpx ».</p>
+      </form>
+      <div id="upload-msg"></div>
+    </details>
+
+    <details class="panel">
+      <summary>Créer un dossier</summary>
+      <form hx-post="{{ url_for('main.mkdir') }}" hx-target="#mkdir-msg" class="stack">
+        <label>Dans
+          <select name="parent" class="js-folders">
+            {% for f in folders %}<option value="{{ f }}">{{ f or "(racine)" }}</option>{% endfor %}
+          </select>
+        </label>
+        <label>Nom du nouveau dossier<input name="name" required maxlength="200"></label>
+        <button type="submit">Créer</button>
+      </form>
+      <div id="mkdir-msg"></div>
+    </details>
+    {% endif %}
+    <datalist id="known-tags">{% for tag, n in tags %}<option value="{{ tag }}">{% endfor %}</datalist>
+
+    <section id="results" class="results" aria-live="polite"></section>
+  </aside>
+
+  <main class="map-area">
+    <div id="map"></div>
+    <form id="geocode" class="map-search">
+      <input type="search" name="q" placeholder="Aller à un lieu…" maxlength="200" autocomplete="off">
+      <button type="submit" title="Centrer la carte sur ce lieu">🔍</button>
+    </form>
+    <section id="profile" class="profile" hidden>
+      <header>
+        <strong id="profile-title"></strong>
+        <span id="profile-stats" class="hint"></span>
+        <button type="button" class="link" id="profile-close" title="Fermer">✕</button>
+      </header>
+      <div id="profile-chart"></div>
+    </section>
+  </main>
+
+  <aside id="detail" class="detail" hidden>
+    <button type="button" class="link close" id="detail-close" title="Fermer">✕</button>
+    <div id="detail-body"></div>
+  </aside>
+</div>
+<div id="toast" class="toast" hidden></div>
+{% endblock %}

@@ -1,0 +1,14 @@
+<ul class="outcomes">
+{% for o in outcomes %}
+  {% if o.ok %}
+  <li class="msg ok">✅ {{ o.result.name }}
+    {% if o.result.renamed %}<span class="hint">(renommé : « {{ o.name }} » existait déjà)</span>{% endif %}
+    <span class="hint">— {{ o.result.track_count }} trace(s), {{ o.result.waypoint_count }} point(s)
+      {% if o.result.tags %} · {{ o.result.tags | join(", ") }}{% endif %}</span>
+    {% if o.result.warning %}<br><span class="msg warn">{{ o.result.warning }}</span>{% endif %}
+  </li>
+  {% else %}
+  <li class="msg error">❌ {{ o.name }} : {{ o.error }}</li>
+  {% endif %}
+{% endfor %}
+</ul>

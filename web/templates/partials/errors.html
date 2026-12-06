@@ -1,0 +1,7 @@
+<article class="file">
+  <h2>Fichiers illisibles</h2>
+  <p class="hint">Ces fichiers sont ignorés par la carte et la recherche.</p>
+  <ul class="errors">
+    {% for path, message in errors %}<li><strong>{{ path }}</strong><br><span class="hint">{{ message }}</span></li>{% endfor %}
+  </ul>
+</article>

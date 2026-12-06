@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Connexion — Geocoucou{% endblock %}
+{% block body %}
+<main class="login">
+  <form method="post" action="{{ url_for('main.login') }}" class="card">
+    <h1>Connexion</h1>
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <label>Nom d'utilisateur
+      <input name="username" autocomplete="username" required autofocus>
+    </label>
+    <label>Mot de passe
+      <input name="password" type="password" autocomplete="current-password" required>
+    </label>
+    {% if error %}<p class="msg error">{{ error }}</p>{% endif %}
+    <button type="submit" class="primary">Se connecter</button>
+    <p class="hint">Sans connexion, seul le dossier Public est visible.
+      <a href="{{ url_for('main.index') }}">Retour à la carte</a></p>
+  </form>
+</main>
+{% endblock %}

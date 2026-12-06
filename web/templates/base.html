@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Geocoucou{% endblock %}</title>
+  <link rel="icon" href="{{ url_for('main.logo') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='vendor/leaflet/leaflet.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='vendor/markercluster/MarkerCluster.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='vendor/markercluster/MarkerCluster.Default.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+  <script src="{{ url_for('static', filename='vendor/htmx.min.js') }}" defer></script>
+  {% block scripts %}{% endblock %}
+</head>
+<body hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>
+  <header class="topbar">
+    <a class="brand" href="{{ url_for('main.index') }}">
+      <img src="{{ url_for('main.logo') }}" alt="" width="36" height="36">
+      <span>GEOCOUCOU</span>
+    </a>
+    <div class="topbar-middle">{% block topbar %}{% endblock %}</div>
+    <div class="account">
+      {% if local_mode %}
+        <span class="badge">Mode local</span>
+      {% elif current_user %}
+        <span title="{{ current_user.username }}">👤 {{ current_user.name }}</span>
+        <form method="post" action="{{ url_for('main.logout') }}" class="inline">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          <button type="submit" class="link">Déconnexion</button>
+        </form>
+      {% elif accounts_configured %}
+        <a href="{{ url_for('main.login') }}">🔐 Connexion</a>
+      {% endif %}
+    </div>
+  </header>
+  {% block body %}{% endblock %}
+</body>
+</html>

@@ -1,5 +1,7 @@
 venv*
 *.csv
 *.html
+!web/templates/**/*.html
+!web/templates/*.html
 config*
 __pycache__/

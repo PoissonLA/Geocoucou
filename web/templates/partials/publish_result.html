@@ -1,0 +1,10 @@
+<div class="msg {{ 'info' if dry_run else 'ok' }}">
+  {% if dry_run %}<strong>Aperçu</strong> — rien n'a été écrit.{% else %}✅ Publié{% if result.replaced %} (remplacement){% endif %}.{% endif %}
+  <br>Destination : <code>{{ destination }}</code>{% if dry_run and result.replaced %} <span class="msg warn">remplacera la publication existante</span>{% endif %}
+  <br>Retiré : {{ result.summary() }}
+  {% if result.kept_texts %}
+  <details {% if dry_run %}open{% endif %}><summary>Textes publiés ({{ result.kept_texts | length }}) — à relire</summary>
+    <ul>{% for t in result.kept_texts %}<li>{{ t }}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+</div>

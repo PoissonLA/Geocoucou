@@ -1,0 +1,53 @@
+<article class="file" data-file-id="{{ r.id }}">
+  <h2>{{ r.name[:-4] }}</h2>
+  <p class="hint path">{{ r.folder or "(racine)" }}{% if r.is_public %} <span class="badge">Public</span>{% endif %}</p>
+  <div class="actions">
+    <button type="button" data-zoom-id="{{ r.id }}">🔎 Voir sur la carte</button>
+    {% if r.track_count %}<button type="button" data-profile-id="{{ r.id }}">📈 Profil</button>{% endif %}
+    <a class="button" href="{{ url_for('main.download', file_id=r.id) }}">⬇️ Télécharger</a>
+  </div>
+  <dl class="stats">
+    <dt>Distance</dt><dd>{{ r.length_m | km }}</dd>
+    <dt>Dénivelé</dt><dd>+{{ r.elevation_gain_m | meters }} / −{{ r.elevation_loss_m | meters }}</dd>
+    <dt>Altitude</dt><dd>{{ r.min_elevation | meters }} → {{ r.max_elevation | meters }}</dd>
+    <dt>Début</dt><dd>{{ r.start_time | date_fr }}</dd>
+    <dt>Durée</dt><dd>{{ r.duration_s | duration }}</dd>
+    {% if r.gpx_name and r.gpx_name != r.name[:-4] %}<dt>Nom interne</dt><dd>{{ r.gpx_name }}</dd>{% endif %}
+    <dt>Contenu</dt><dd>{{ r.track_count }} trace(s), {{ r.route_count }} route(s), {{ r.waypoint_count }} point(s) d'intérêt</dd>
+  </dl>
+  {% if r.description %}<p class="description">{{ r.description }}</p>{% endif %}
+
+  {% if full_access %}
+  <section>
+    <h3>Étiquettes</h3>
+    <form hx-post="{{ url_for('main.set_tags', file_id=r.id) }}" hx-target="#tags-msg" hx-disabled-elt="find button" class="row">
+      <input name="tags" value="{{ r.tags | join(', ') }}" list="known-tags" placeholder="randonnée, Alpes…" autocomplete="off">
+      <button type="submit">Enregistrer</button>
+    </form>
+    <p class="hint">Seul le champ des étiquettes du fichier est modifié ; l'original est d'abord sauvegardé.</p>
+    <div id="tags-msg"></div>
+  </section>
+
+  {% if not r.is_public %}
+  <section>
+    <h3>Publier dans {{ public_folder }}</h3>
+    <form hx-post="{{ url_for('main.publish_file', file_id=r.id) }}" hx-target="#publish-msg" hx-disabled-elt="find button" class="stack">
+      <label>Sous-dossier de {{ public_folder }}
+        <input name="to" list="public-folders" placeholder="(directement dans {{ public_folder }})" autocomplete="off">
+      </label>
+      <datalist id="public-folders">{% for f in public_folders %}{% if f != public_folder %}<option value="{{ f[public_folder | length + 1:] }}">{% endif %}{% endfor %}</datalist>
+      <label>Nom du fichier publié<input name="name" placeholder="{{ r.name }}"></label>
+      <label>Retirer au début et à la fin (m)<input name="trim" type="number" min="0" max="10000" step="50" value="0"></label>
+      <label><input type="checkbox" name="keep_description" value="1" checked> Garder les descriptions</label>
+      <label><input type="checkbox" name="replace" value="1"> Remplacer une publication précédente</label>
+      <div class="row">
+        <button type="submit" name="mode" value="preview">Aperçu</button>
+        <button type="submit" name="mode" value="publish" class="primary">Publier</button>
+      </div>
+      <p class="hint">Une copie anonymisée est créée (dates, vitesses, appareil… retirés) ; l'original n'est pas modifié.</p>
+    </form>
+    <div id="publish-msg"></div>
+  </section>
+  {% endif %}
+  {% endif %}
+</article>

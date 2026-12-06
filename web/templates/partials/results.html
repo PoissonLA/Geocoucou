@@ -1,0 +1,25 @@
+<script type="application/json" id="results-data">{{ data | tojson }}</script>
+<header class="results-head">
+  <strong>{{ records | length }}{% if truncated %}+{% endif %} fichier{{ "s" if records | length > 1 }}</strong>
+  <span class="hint">{{ totals.km | km }} · D+ {{ totals.gain | meters }}</span>
+</header>
+{% if truncated %}<p class="msg warn">Seuls les {{ max_results }} premiers résultats sont affichés : affinez la recherche.</p>{% endif %}
+<ol class="result-list">
+{% for r in records %}
+  <li class="result" data-id="{{ r.id }}" tabindex="0"
+      hx-get="{{ url_for('main.file_detail', file_id=r.id) }}" hx-target="#detail-body" hx-trigger="click, keyup[key=='Enter']">
+    <span class="swatch" data-swatch="{{ r.id }}"></span>
+    <div class="result-main">
+      <div class="result-name">{{ r.name[:-4] }}</div>
+      <div class="hint">{{ r.folder or "(racine)" }}{% if r.start_time %} · {{ r.start_time | date_fr }}{% endif %}</div>
+      {% if r.tags %}<div class="result-tags">{% for t in r.tags %}<span class="tag">{{ t }}</span>{% endfor %}</div>{% endif %}
+    </div>
+    <div class="result-stats">
+      <span>{{ r.length_m | km }}</span>
+      {% if r.elevation_gain_m %}<span class="hint">D+ {{ r.elevation_gain_m | meters }}</span>{% endif %}
+    </div>
+  </li>
+{% else %}
+  <li class="hint">Aucune trace ne correspond.</li>
+{% endfor %}
+</ol>

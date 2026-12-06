@@ -1,0 +1,18 @@
+{%- macro node(n, depth) -%}
+  {%- set checked = n.rel in selected -%}
+  {%- if n.children %}
+  <details class="node" {% if depth < 1 %}open{% endif %}>
+    <summary>
+      <label><input type="checkbox" name="folder" value="{{ n.rel }}" {% if checked %}checked{% endif %}>
+        {{ n.name }}</label> <span class="count">{{ n.count }}</span>
+    </summary>
+    {% for c in n.children %}{{ node(c, depth + 1) }}{% endfor %}
+  </details>
+  {%- else %}
+  <div class="node leaf">
+    <label><input type="checkbox" name="folder" value="{{ n.rel }}" {% if checked %}checked{% endif %}>
+      {{ n.name }}</label> <span class="count">{{ n.count }}</span>
+  </div>
+  {%- endif %}
+{%- endmacro -%}
+{% if tree %}{{ node(tree, 0) }}{% else %}<p class="hint">Aucun dossier.</p>{% endif %}

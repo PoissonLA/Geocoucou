@@ -1,0 +1,16 @@
+<div id="status" class="status"
+  {% if st.running %}hx-get="{{ url_for('main.status') }}?was_running=1" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+  {% if st.running %}
+    <span class="spinner"></span>
+    Indexation{% if st.total %} {{ st.done }}/{{ st.total }}{% endif %}…
+  {% elif info %}
+    <span title="Index : {{ info.db_path }}">{{ info.files - info.errors }} traces · {{ "%.0f" | format(info.total_km) }} km</span>
+    {% if info.errors %}
+      · <a href="#" hx-get="{{ url_for('main.errors') }}" hx-target="#detail-body" class="js-open-detail">{{ info.errors }} illisible(s)</a>
+    {% endif %}
+    · <span class="hint">actualisé {{ st.finished_at | ago }}</span>
+    <button type="button" class="link small" hx-post="{{ url_for('main.refresh') }}" hx-target="#status" hx-swap="outerHTML"
+            title="Relire les fichiers ajoutés ou modifiés">↻ Actualiser</button>
+  {% endif %}
+  {% if st.last_error and not st.running %}<span class="msg error">Erreur d'indexation : {{ st.last_error }}</span>{% endif %}
+</div>

@@ -1,0 +1,6 @@
+{% for tag, n in tags %}
+<label class="chip"><input type="checkbox" name="tag" value="{{ tag }}" {% if tag in selected %}checked{% endif %}>
+  {{ tag }} <span class="count">{{ n }}</span></label>
+{% else %}
+<p class="hint">Aucune étiquette pour l'instant.</p>
+{% endfor %}
