@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% block title %}Comptes — Geocoucou{% endblock %}
+{% block body %}
+<main class="page wide">
+  <p><a href="{{ url_for('main.index') }}">← Retour à la carte</a></p>
+  <h1>Comptes</h1>
+
+  {% if created %}
+  <div class="msg ok">
+    Compte <strong>{{ created.username }}</strong> créé, avec le dossier <code>{{ created.folder }}</code>.<br>
+    Mot de passe provisoire, à transmettre (il ne sera plus affiché) :
+    <div class="row"><input id="pw" value="{{ created.password }}" readonly class="mono">
+      <button type="button" data-copy="pw">Copier</button></div>
+    La personne devra le changer à sa première connexion.
+  </div>
+  {% endif %}
+  {% if reset %}
+  <div class="msg ok">
+    Nouveau mot de passe provisoire de <strong>{{ reset.username }}</strong> (il ne sera plus affiché) :
+    <div class="row"><input id="pw" value="{{ reset.password }}" readonly class="mono">
+      <button type="button" data-copy="pw">Copier</button></div>
+    Ses sessions ouvertes sont déconnectées ; elle devra le changer à sa prochaine connexion.
+  </div>
+  {% endif %}
+  {% if error %}<p class="msg error">{{ error }}</p>{% endif %}
+
+  <section class="card">
+    <h2>Nouveau compte</h2>
+    <form method="post" action="{{ url_for('main.admin_create_account') }}" class="row wrap">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <input name="username" placeholder="nom d'utilisateur" required pattern="[A-Za-z0-9]{3,32}"
+             title="3 à 32 lettres sans accent ou chiffres" autocomplete="off">
+      <input name="name" placeholder="nom affiché (facultatif)" maxlength="100" autocomplete="off">
+      <label class="inline-label"><input type="checkbox" name="is_admin" value="1"> administrateur·rice</label>
+      <button type="submit" class="primary">Créer</button>
+    </form>
+    <p class="hint">Le dossier <code>{{ private_folder }}/&lt;nom&gt;</code> est créé ; un mot de passe provisoire est généré.</p>
+  </section>
+
+  <section class="card">
+    <h2>Comptes existants</h2>
+    <table class="table">
+      <tr><th>Nom</th><th>Dossier</th><th>État</th><th>Actions</th></tr>
+      {% for a in accounts %}
+      <tr class="{{ 'disabled' if a.disabled }}">
+        <td><strong>{{ a.username }}</strong>{% if a.name != a.username %}<br><span class="hint">{{ a.name }}</span>{% endif %}</td>
+        <td><code>{{ a.folder }}</code></td>
+        <td>{% if a.is_admin %}<span class="badge">admin</span> {% endif %}
+          {% if a.disabled %}désactivé{% elif a.must_change_password %}<span class="hint">mot de passe provisoire</span>{% else %}actif{% endif %}</td>
+        <td class="actions-cell">
+          <form method="post" action="{{ url_for('main.admin_account_action', user_id=a.id, action='reset-password') }}"
+                data-confirm="Générer un nouveau mot de passe pour {{ a.username }} ? L'ancien ne fonctionnera plus.">
+            <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+            <button type="submit" class="small">Nouveau mot de passe</button></form>
+          {% if a.id != current_user.id %}
+          <form method="post" action="{{ url_for('main.admin_account_action', user_id=a.id, action='enable' if a.disabled else 'disable') }}">
+            <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+            <button type="submit" class="small">{{ "Réactiver" if a.disabled else "Désactiver" }}</button></form>
+          <details class="inline"><summary class="small">Supprimer…</summary>
+            <form method="post" action="{{ url_for('main.admin_account_action', user_id=a.id, action='delete') }}" class="row">
+              <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+              <input name="confirm" placeholder="recopier « {{ a.username }} »" autocomplete="off">
+              <button type="submit" class="small">Supprimer le compte</button>
+            </form>
+            <p class="hint">Le dossier et les traces sont conservés.</p>
+          </details>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>Tous les partages</h2>
+    {% if shares %}
+    <table class="table">
+      <tr><th>Dossier</th><th>De</th><th>Avec</th><th>Droits</th><th></th></tr>
+      {% for s in shares %}
+      <tr><td>{{ s.folder }}</td><td>{{ s.owner }}</td><td>{{ s.grantee }}</td>
+        <td>{{ "lecture et écriture" if s.can_write else "lecture" }}</td>
+        <td><form method="post" action="{{ url_for('main.delete_share', share_id=s.id) }}">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}"><input type="hidden" name="back" value="admin">
+          <button type="submit" class="link">Retirer</button></form></td></tr>
+      {% endfor %}
+    </table>
+    {% else %}<p class="hint">Aucun partage.</p>{% endif %}
+  </section>
+
+  <section class="card">
+    <h2>Tous les liens secrets</h2>
+    {% if links %}
+    <table class="table">
+      <tr><th>Élément</th><th>Créé par</th><th>Le</th><th></th></tr>
+      {% for l in links %}
+      <tr><td>{{ "📁" if l.kind == "folder" else "📄" }} {{ l.target }}</td><td>{{ l.owner }}</td><td>{{ l.created_at[:10] }}</td>
+        <td><form method="post" action="{{ url_for('main.delete_link', token=l.token) }}" data-confirm="Supprimer ce lien ?">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}"><input type="hidden" name="back" value="admin">
+          <button type="submit" class="link">Supprimer</button></form></td></tr>
+      {% endfor %}
+    </table>
+    {% else %}<p class="hint">Aucun lien.</p>{% endif %}
+  </section>
+</main>
+{% endblock %}

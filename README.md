@@ -29,14 +29,38 @@ Options : `python -m web --help`. Variables d'environnement (voir `web/__init__.
 | Variable | Rôle |
 |---|---|
 | `GPX_ROOT_FOLDER` | dossier racine des traces |
-| `GPX_AUTH_CONFIG` | fichier des comptes (défaut : `config.yaml`) |
+| `GEOCOUCOU_ACCOUNTS_DB` | base des comptes (défaut : `~/.local/share/geocoucou/accounts.sqlite`) — **à sauvegarder** |
+| `GEOCOUCOU_PRIVATE_FOLDER` | dossier contenant les dossiers personnels (défaut : `Privé`) |
+| `GPX_AUTH_CONFIG` | `config.yaml`, dont seule la section `cookie` (clé de session) est lue |
 | `GPX_INDEX_PATH` | emplacement de l'index (défaut : `~/.local/share/geocoucou/`) |
 | `GEOCOUCOU_REFRESH_MINUTES` | rafraîchissement automatique de l'index (défaut 15, 0 = jamais) |
 | `GEOCOUCOU_SECURE_COOKIE=1` | cookie de session réservé à HTTPS |
 | `GEOCOUCOU_PROXY=1` | derrière un proxy inverse (nginx) |
 
-Comptes : `python generate_password_hash.py` pour hacher un mot de passe,
-`python generate_cookie_key.py` pour la clé de session.
+Clé de session : `python generate_cookie_key.py`, à mettre dans `cookie.key` de `config.yaml`.
+
+### Comptes et partages
+
+- **Visiteurs** : dossier `Public/` en lecture.
+- **Comptes** : chacun a un dossier personnel `Privé/<nom>` où il peut ajouter des traces, créer
+  des dossiers et modifier les étiquettes. Il voit Public, son dossier et les dossiers partagés
+  avec lui, et peut publier une copie anonymisée de ses traces dans Public (il ne peut remplacer
+  ou étiqueter que ses propres publications).
+- **Administratrice** : voit et modifie tout ; page « Comptes » pour créer un compte (mot de
+  passe provisoire généré, à changer à la première connexion), régénérer un mot de passe,
+  désactiver ou supprimer un compte (son dossier et ses traces sont conservés).
+- **Partage de dossier** (page « Mon compte ») : un de ses dossiers, avec un autre compte, en
+  lecture ou en écriture.
+- **Lien secret** : accès en lecture, sans compte, à une trace (bouton dans sa fiche) ou à un
+  dossier (page « Mon compte ») ; supprimer le lien coupe l'accès.
+
+Dépannage en ligne de commande (sur le serveur, avec la même `GEOCOUCOU_ACCOUNTS_DB`) :
+```
+python -m web.accounts list
+python -m web.accounts reset-password NOM          # mot de passe oublié, y compris le sien
+python -m web.accounts create NOM --admin --folder "Privé/NOM"
+python -m web.accounts import-config config.yaml --admin NOM --folder "NOM=Privé/DOSSIER"
+```
 
 ### Mise à jour du serveur
 
@@ -124,7 +148,8 @@ Fichiers copiés tels quels ; un nom déjà pris devient « nom (2).gpx » (rien
 
 ## Sauvegarde et ménage
 
-La copie de référence est celle du serveur. Sauvegarde vers le PC (sens unique, du serveur vers
+La copie de référence est celle du serveur. Sauvegarder aussi la base des comptes
+(`GEOCOUCOU_ACCOUNTS_DB`), qui n'est pas un cache : elle contient comptes, partages et liens. Sauvegarde vers le PC (sens unique, du serveur vers
 le PC ; sans `--delete`, un fichier supprimé sur le serveur reste dans la sauvegarde) :
 ```
 rsync -av UTILISATEUR@SERVEUR:RACINE/ "/mnt/c/Users/…/Sauvegarde-Geocoucou/"

@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Lien invalide — Geocoucou{% endblock %}
+{% block body %}
+<main class="page">
+  <div class="card">
+    <h1>Lien invalide</h1>
+    <p>Ce lien de partage n'existe pas ou a été supprimé par la personne qui l'avait créé.</p>
+    <p><a href="{{ url_for('main.index') }}">Voir les traces publiques</a></p>
+  </div>
+</main>
+{% endblock %}

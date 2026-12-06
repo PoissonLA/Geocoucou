@@ -395,7 +395,7 @@
   }
 
   function refreshFolderSelects(preferred) {
-    const folders = [...tree.querySelectorAll('input[name="folder"]')].map((i) => i.value);
+    const folders = [...tree.querySelectorAll('[data-writable]')].map((i) => i.dataset.writable);
     if (!folders.length) return;
     document.querySelectorAll('select.js-folders').forEach((select) => {
       const current = preferred !== undefined && folders.includes(preferred) ? preferred : select.value;
@@ -408,16 +408,16 @@
   // Cocher un dossier coche (ou décoche) aussi tous ses sous-dossiers
   tree.addEventListener('change', (e) => {
     const box = e.target;
-    if (box.name !== 'folder') return;
+    if (box.name !== 'folder' && !box.dataset.container) return;
     const node = box.closest('details.node');
     if (node && node.querySelector('summary input') === box) {
-      node.querySelectorAll('input[name="folder"]').forEach((i) => { i.checked = box.checked; });
+      node.querySelectorAll('input[type="checkbox"]').forEach((i) => { i.checked = box.checked; });
     }
   });
 
   document.getElementById('folders-clear').addEventListener('click', (e) => {
     e.preventDefault();
-    tree.querySelectorAll('input[name="folder"]').forEach((i) => { i.checked = false; });
+    tree.querySelectorAll('input[type="checkbox"]').forEach((i) => { i.checked = false; });
     htmx.trigger(filters, 'change');
   });
 
@@ -464,5 +464,22 @@
   });
   document.body.addEventListener('htmx:sendError', () => toast('Serveur injoignable', 'error'));
 
-  reloadPanel(tree, 'folder');
+  // Première ouverture : dossier ou trace d'un lien secret
+  const initial = cfg.initial || {};
+  if (initial.folders && initial.folders.length) {
+    const params = new URLSearchParams();
+    initial.folders.forEach((f) => params.append('folder', f));
+    htmx.ajax('GET', tree.dataset.url + '?' + params, { target: tree, swap: 'innerHTML' })
+      .then(() => htmx.trigger(filters, 'change'));
+  } else {
+    reloadPanel(tree, 'folder');
+  }
+  if (initial.file_id) {
+    const once = (e) => {
+      if (e.detail.target.id !== 'results') return;
+      document.body.removeEventListener('htmx:afterSwap', once);
+      setTimeout(() => { openDetail(initial.file_id); fitTo([initial.file_id]); }, 0);
+    };
+    document.body.addEventListener('htmx:afterSwap', once);
+  }
 })();

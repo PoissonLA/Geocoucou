@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}Mon compte — Geocoucou{% endblock %}
+{% block body %}
+<main class="page wide">
+  <p><a href="{{ url_for('main.index') }}">← Retour à la carte</a></p>
+  <h1>Mon compte</h1>
+  <section class="card">
+    <p><strong>{{ me.name }}</strong> <span class="hint">({{ me.username }})</span>
+      {% if me.is_admin %}<span class="badge">Administratrice</span>{% endif %}</p>
+    <p>Votre dossier : <code>{{ me.folder }}</code></p>
+    <p><a class="button" href="{{ url_for('main.change_password') }}">Changer de mot de passe</a></p>
+  </section>
+
+  <section class="card">
+    <h2>Dossiers que je partage</h2>
+    <p class="hint">Les personnes choisies voient le dossier et ses sous-dossiers ; « en écriture », elles
+      peuvent aussi y ajouter des traces, des dossiers et modifier les étiquettes.</p>
+    {% if shares %}
+    <table class="table">
+      <tr><th>Dossier</th><th>Avec</th><th>Droits</th><th></th></tr>
+      {% for s in shares %}
+      <tr><td>{{ s.folder }}</td><td>{{ s.grantee }}</td><td>{{ "lecture et écriture" if s.can_write else "lecture" }}</td>
+        <td><form method="post" action="{{ url_for('main.delete_share', share_id=s.id) }}">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          <button type="submit" class="link">Retirer</button></form></td></tr>
+      {% endfor %}
+    </table>
+    {% endif %}
+    {% if folders %}
+    <form method="post" action="{{ url_for('main.add_share') }}" class="row wrap">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <select name="folder" required>{% for f in folders %}<option value="{{ f }}">{{ f }}</option>{% endfor %}</select>
+      <input name="username" placeholder="nom d'utilisateur" required pattern="[A-Za-z0-9]{3,32}" autocomplete="off">
+      <label class="inline-label"><input type="checkbox" name="can_write" value="1"> en écriture</label>
+      <button type="submit">Partager</button>
+    </form>
+    {% endif %}
+  </section>
+
+  {% if received %}
+  <section class="card">
+    <h2>Dossiers partagés avec moi</h2>
+    <table class="table">
+      <tr><th>Dossier</th><th>Par</th><th>Droits</th><th></th></tr>
+      {% for s in received %}
+      <tr><td>{{ s.folder }}</td><td>{{ s.owner }}</td><td>{{ "lecture et écriture" if s.can_write else "lecture" }}</td>
+        <td><form method="post" action="{{ url_for('main.delete_share', share_id=s.id) }}" data-confirm="Ne plus voir ce dossier ?">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          <button type="submit" class="link">Ne plus voir</button></form></td></tr>
+      {% endfor %}
+    </table>
+  </section>
+  {% endif %}
+
+  <section class="card">
+    <h2>Mes liens secrets</h2>
+    <p class="hint">Un lien secret donne accès en lecture, sans compte, à une trace ou à un dossier. Pour une
+      trace, utilisez « Créer un lien secret » dans sa fiche. Supprimer un lien le rend inutilisable.</p>
+    {% if links %}
+    <table class="table">
+      <tr><th>Élément</th><th>Lien</th><th></th></tr>
+      {% for l in links %}
+      <tr><td>{{ "📁" if l.kind == "folder" else "📄" }} {{ l.target }}</td>
+        <td class="row"><input id="l-{{ loop.index }}" value="{{ link_url(l.token) }}" readonly>
+          <button type="button" data-copy="l-{{ loop.index }}">Copier</button></td>
+        <td><form method="post" action="{{ url_for('main.delete_link', token=l.token) }}" data-confirm="Supprimer ce lien ? Il ne fonctionnera plus.">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          <button type="submit" class="link">Supprimer</button></form></td></tr>
+      {% endfor %}
+    </table>
+    {% endif %}
+    {% if folders %}
+    <form method="post" action="{{ url_for('main.add_folder_link') }}" class="row wrap">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <select name="folder" required>{% for f in folders %}<option value="{{ f }}">{{ f }}</option>{% endfor %}</select>
+      <button type="submit">Créer un lien pour ce dossier</button>
+    </form>
+    {% endif %}
+  </section>
+</main>
+{% endblock %}

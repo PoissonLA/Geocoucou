@@ -18,7 +18,9 @@ def main(argv=None) -> int:
                         help="Dossier racine des traces (défaut : variable GPX_ROOT_FOLDER)")
     parser.add_argument("--local", action="store_true",
                         help="Sans connexion, accès complet ; n'écoute que sur cette machine")
-    parser.add_argument("--auth-config", help="Fichier des comptes (défaut : config.yaml)")
+    parser.add_argument("--auth-config", help="config.yaml (clé de session ; défaut : ./config.yaml)")
+    parser.add_argument("--accounts-db", help="Base des comptes (défaut : GEOCOUCOU_ACCOUNTS_DB "
+                                              "ou ~/.local/share/geocoucou/accounts.sqlite)")
     parser.add_argument("--host", default="127.0.0.1",
                         help="Adresse d'écoute (défaut : 127.0.0.1 ; 0.0.0.0 pour le réseau)")
     parser.add_argument("--port", type=int, default=8000)
@@ -37,7 +39,8 @@ def main(argv=None) -> int:
         # Le débogueur Flask permet d'exécuter du code depuis le navigateur
         parser.error("--dev n'est possible qu'en écoute locale (--host 127.0.0.1)")
 
-    app = create_app(args.root, local=args.local, auth_config=args.auth_config)
+    app = create_app(args.root, local=args.local, auth_config=args.auth_config,
+                     accounts_db=args.accounts_db)
     print(f"Geocoucou : http://{'localhost' if args.host in ('127.0.0.1', '::1') else args.host}:{args.port}/",
           file=sys.stderr)
     if args.dev:

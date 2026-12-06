@@ -7,8 +7,9 @@ Trois sortes de routes :
   - données JSON pour la carte : /api/… (géométries, profil, géocodage).
 
 Les fichiers sont désignés par leur identifiant dans l'index, jamais par un chemin venu du
-navigateur. Sans connexion, seuls les fichiers du dossier Public sont accessibles : les autres
-répondent 404, comme s'ils n'existaient pas.
+navigateur. Les droits sont ceux de g.access (voir access.py) : un fichier hors de portée répond
+404, comme s'il n'existait pas. Les dossiers venus du navigateur passent par clean_folder avant
+tout contrôle de droits.
 """
 import json
 import logging
@@ -26,11 +27,11 @@ from gpx_core import compute_elevation_profile, emoji_for_icon, geocode
 from gpx_files import (MAX_UPLOAD_BYTES, FileOperationError, create_folder, save_upload,
                        validate_name)
 from gpx_index import ORDERS, PUBLIC_FOLDER, FileRecord
-from gpx_publish import PublishError, PublishOptions, publish
+from gpx_publish import PublishError, PublishOptions, public_destination, publish
 from gpx_tags import TagWriteError, normalize_tags, write_tags
 
 from . import get_library
-from .auth import check_password, new_csrf_token
+from .auth import new_csrf_token
 
 log = logging.getLogger(__name__)
 
@@ -48,10 +49,19 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def write_access(view):
-    """Réservé aux comptes connectés (ou au mode local)"""
+    """Réservé à qui peut écrire quelque part (compte connecté ou mode local)"""
     @wraps(view)
     def wrapper(*args, **kwargs):
-        if not g.full_access:
+        if not (g.access.admin or g.access.write):
+            abort(403)
+        return view(*args, **kwargs)
+    return wrapper
+
+
+def admin_only(view):
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        if not g.access.admin:
             abort(403)
         return view(*args, **kwargs)
     return wrapper
@@ -59,9 +69,40 @@ def write_access(view):
 
 def get_record(index, file_id: int) -> FileRecord:
     record = index.get_by_id(file_id)
-    if record is None or record.error or not (g.full_access or record.is_public):
+    if record is None or record.error or not g.access.can_read_file(record.path):
         abort(404)
     return record
+
+
+def clean_folder(rel: Optional[str]) -> Optional[str]:
+    """Chemin de dossier relatif venu du navigateur, sous forme canonique ; None s'il est
+    invalide (« .. », « . », segments vides, barres obliques inverses, chemin absolu)"""
+    if rel is None or len(rel) > 1000 or "\\" in rel or "\x00" in rel:
+        return None
+    if rel == "":
+        return ""
+    parts = rel.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return None
+    return rel
+
+
+def can_edit_tags(record: FileRecord) -> bool:
+    access = g.access
+    if record.is_public:
+        # Fichiers publiés : l'administratrice, ou la personne qui les a publiés
+        return access.admin or (access.user_id is not None and g.accounts is not None
+                                and g.accounts.publication_owner(record.path) == access.user_id)
+    return access.can_write(record.folder)
+
+
+def can_publish(record: FileRecord) -> bool:
+    return not record.is_public and g.access.can_write(record.folder)
+
+
+def can_link(record: FileRecord) -> bool:
+    """Lien secret : seulement pour ses propres traces (pas en mode local, sans compte)"""
+    return g.account is not None and not record.is_public and g.access.owns(record.path)
 
 
 def changed(response_body: str, **detail) -> tuple:
@@ -79,15 +120,11 @@ def _float(value: Optional[str]) -> Optional[float]:
     return number if math.isfinite(number) else None
 
 
-def _valid_rel_folder(rel: str) -> bool:
-    parts = rel.replace("\\", "/").split("/")
-    return not rel.startswith("/") and ".." not in parts and len(rel) < 1000
-
-
 def search_arguments(args) -> Dict:
     """Critères de recherche lus dans la requête (formulaire de filtres)"""
     tags = [t.strip() for t in args.getlist("tag") if t.strip()][:50]
-    folders = [f for f in args.getlist("folder") if _valid_rel_folder(f)]
+    folders = [f for f in (clean_folder(x) for x in args.getlist("folder")) if f is not None]
+    within, also_paths = g.access.scope()
     kwargs = {
         "text": (args.get("q") or "").strip()[:200] or None,
         "min_km": _float(args.get("min_km")), "max_km": _float(args.get("max_km")),
@@ -96,7 +133,7 @@ def search_arguments(args) -> Dict:
         "date_from": args.get("date_from") if DATE_RE.match(args.get("date_from") or "") else None,
         "date_to": args.get("date_to") if DATE_RE.match(args.get("date_to") or "") else None,
         "order": args.get("order") if args.get("order") in ORDERS else "date",
-        "public_only": not g.full_access,
+        "within": within, "also_paths": also_paths,
     }
     if args.get("tag_mode") == "any":
         kwargs["tags_any"] = tags
@@ -170,16 +207,26 @@ def format_ago(timestamp: Optional[float]) -> str:
 @bp.route("/")
 def index():
     library = get_library()
+    within, also_paths = g.access.scope()
     with library.open_index() as idx:
-        tags = idx.all_tags(public_only=not g.full_access)
+        tags = idx.all_tags(within=within, also_paths=also_paths)
+        initial = {}
+        focus = session.pop("focus", None)  # Arrivée par un lien secret
+        if focus and focus.get("kind") == "folder":
+            initial["folders"] = [focus["target"]]
+        elif focus and focus.get("kind") == "file":
+            record = idx.get(focus["target"])
+            if record and g.access.can_read_file(record.path):
+                initial["file_id"] = record.id
     placeholder = 987654321  # Remplacé par « {id} » : le navigateur construit les adresses
     config = {"basemaps": current_app.config["BASEMAPS"], "urls": {
         name: url_for(endpoint, file_id=placeholder).replace(str(placeholder), "{id}")
         for name, endpoint in (("file", "main.file_detail"), ("profile", "main.profile"))}}
     config["urls"].update(geometry=url_for("main.geometry"), geocode=url_for("main.geocode_place"),
                           status=url_for("main.status"))
+    config["initial"] = initial
     return render_template("index.html", tags=tags, orders=ORDERS, map_config=config,
-                           folders=library.folders(True) if g.full_access else [],
+                           folders=library.folders(g.access, writable=True),
                            public_folder=PUBLIC_FOLDER, max_upload_mb=MAX_UPLOAD_BYTES // (1024 * 1024))
 
 
@@ -194,14 +241,19 @@ def login():
         if throttle.blocked(key):
             error = "Trop de tentatives : réessayez dans quelques minutes."
         else:
-            user = check_password(current_app.config["AUTH"], request.form.get("username", ""),
-                                  request.form.get("password", ""))
-            if user:
+            account = g.accounts.verify(request.form.get("username", ""),
+                                        request.form.get("password", "")) if g.accounts else None
+            if account:
                 throttle.success(key)
+                links = session.get("links", [])
                 session.clear()  # Nouvelle session : pas de réutilisation d'un identifiant antérieur
                 session.permanent = True
-                session["user"] = {"username": user.username, "name": user.name}
+                session["uid"], session["pwv"] = account.id, account.password_version
                 session["_csrf"] = new_csrf_token()
+                if links:
+                    session["links"] = links  # Les liens secrets ouverts restent accessibles
+                if account.must_change_password:
+                    return redirect(url_for("main.change_password"))
                 return redirect(url_for("main.index"))
             throttle.failure(key)
             error = "Nom d'utilisateur ou mot de passe incorrect."
@@ -229,14 +281,15 @@ def logo():
 
 @bp.route("/partials/tree")
 def tree():
-    return render_template("partials/tree.html", tree=get_library().tree(g.full_access),
+    return render_template("partials/tree.html", tree=get_library().tree(g.access),
                            selected=set(request.args.getlist("folder")))
 
 
 @bp.route("/partials/tags")
 def tags():
+    within, also_paths = g.access.scope()
     with get_library().open_index() as idx:
-        all_tags = idx.all_tags(public_only=not g.full_access)
+        all_tags = idx.all_tags(within=within, also_paths=also_paths)
     return render_template("partials/tags.html", tags=all_tags,
                            selected=set(request.args.getlist("tag")))
 
@@ -261,11 +314,11 @@ def file_detail(file_id: int):
     library = get_library()
     with library.open_index() as idx:
         record = get_record(idx, file_id)
-        tags = idx.all_tags() if g.full_access else []
-    return render_template("partials/file.html", r=record, known_tags=tags,
-                           public_folders=[f for f in library.folders(True)
+    rights = {"tags": can_edit_tags(record), "publish": can_publish(record), "link": can_link(record)}
+    return render_template("partials/file.html", r=record, rights=rights,
+                           public_folders=[f for f in library.folders(g.access)
                                            if f == PUBLIC_FOLDER or f.startswith(PUBLIC_FOLDER + "/")]
-                           if g.full_access else [],
+                           if rights["publish"] else [],
                            public_folder=PUBLIC_FOLDER)
 
 
@@ -277,14 +330,14 @@ def status():
     if request.args.get("was_running") and not library.status.running:
         headers["HX-Trigger"] = json.dumps({"library-changed": {"refresh": True}})
     info = None
-    if g.full_access:
+    if g.access.admin:
         with library.open_index() as idx:
             info = idx.info()
     return render_template("partials/status.html", st=library.status, info=info), 200, headers
 
 
 @bp.route("/partials/errors")
-@write_access
+@admin_only
 def errors():
     with get_library().open_index() as idx:
         return render_template("partials/errors.html", errors=idx.errors())
@@ -304,7 +357,8 @@ def geometry():
     if len(ids) > MAX_GEOMETRY_IDS:
         abort(400, description=f"{MAX_GEOMETRY_IDS} fichiers au plus par requête")
     with get_library().open_index() as idx:
-        data = idx.geometries(ids, public_only=not g.full_access)
+        within, also_paths = g.access.scope()
+        data = idx.geometries(ids, within=within, also_paths=also_paths)
     for item in data.values():
         for wpt in item["waypoints"]:
             wpt["emoji"] = emoji_for_icon(wpt["icon"], wpt["name"] or "")
@@ -367,7 +421,7 @@ def geocode_place():
 
 
 @bp.route("/actions/refresh", methods=["POST"])
-@write_access
+@admin_only
 def refresh():
     library = get_library()
     library.refresh_in_background(full=request.form.get("full") == "1")
@@ -378,7 +432,10 @@ def refresh():
 @write_access
 def upload():
     library = get_library()
-    folder = request.form.get("folder", "")
+    folder = clean_folder(request.form.get("folder", ""))
+    if folder is None or not g.access.can_write(folder):
+        return render_template("partials/message.html", ok=False,
+                               text="Vous ne pouvez pas ajouter de traces dans ce dossier.")
     tags = normalize_tags([request.form.get("tags", "")])
     files = [f for f in request.files.getlist("files") if f and f.filename]
     if not files:
@@ -406,11 +463,11 @@ def upload():
 @write_access
 def mkdir():
     library = get_library()
-    parent = request.form.get("parent", "")
+    parent = clean_folder(request.form.get("parent", ""))
     try:
         name = validate_name(request.form.get("name", ""), "Nom de dossier")
-        if not _valid_rel_folder(parent):
-            raise FileOperationError("Dossier parent invalide")
+        if parent is None or not g.access.can_write(parent):
+            raise FileOperationError("Vous ne pouvez pas créer de dossier ici")
         rel = f"{parent}/{name}" if parent else name
         create_folder(library.root, rel)
     except FileOperationError as e:
@@ -426,6 +483,8 @@ def set_tags(file_id: int):
     library = get_library()
     with library.open_index() as idx:
         record = get_record(idx, file_id)
+    if not can_edit_tags(record):
+        abort(403)
     path = library.safe_abs_path(record.path)
     if path is None:
         abort(404)
@@ -451,6 +510,8 @@ def publish_file(file_id: int):
     library = get_library()
     with library.open_index() as idx:
         record = get_record(idx, file_id)
+    if not can_publish(record):
+        abort(403)
     path = library.safe_abs_path(record.path)
     if path is None:
         abort(404)
@@ -459,20 +520,32 @@ def publish_file(file_id: int):
     options = PublishOptions(trim_m=max(0.0, min(trim, 10000.0)),
                              keep_description=form.get("keep_description") == "1")
     dry_run = form.get("mode") != "publish"
+    to, name = form.get("to", "").strip(), (form.get("name") or "").strip() or None
+    replace = form.get("replace") == "1"
     try:
-        result = publish(path, library.root, to=form.get("to", "").strip(),
-                         name=(form.get("name") or "").strip() or None, options=options,
-                         replace=form.get("replace") == "1", dry_run=dry_run)
+        destination = public_destination(library.root, to, name or os.path.basename(path))
+        dest_rel = os.path.relpath(destination, os.path.realpath(library.root)).replace(os.sep, "/")
+        if replace and os.path.exists(destination) and not g.access.admin and (
+                g.accounts is None or g.accounts.publication_owner(dest_rel) != g.access.user_id):
+            raise PublishError("Vous ne pouvez remplacer que vos propres publications")
+        result = publish(path, library.root, to=to, name=name, options=options,
+                         replace=replace, dry_run=dry_run)
     except PublishError as e:
         return render_template("partials/message.html", ok=False, text=str(e))
     except Exception:
         log.exception("Publication de %s", record.path)
         return render_template("partials/message.html", ok=False, text="Erreur inattendue.")
-    rel_destination = os.path.relpath(result.destination, library.root).replace(os.sep, "/")
+    rel_destination = os.path.relpath(result.destination, os.path.realpath(library.root)).replace(os.sep, "/")
     body = render_template("partials/publish_result.html", result=result, dry_run=dry_run,
                            destination=rel_destination)
     if dry_run:
         return body
+    if g.accounts is not None:
+        g.accounts.record_publication(rel_destination, g.access.user_id)
     library.refresh()
     library.invalidate_tree()
     return changed(body, published=rel_destination)
+
+
+# Pages de compte et d'administration (enregistrées sur le même blueprint)
+from . import account_views  # noqa: E402,F401

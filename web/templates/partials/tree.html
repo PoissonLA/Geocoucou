@@ -1,17 +1,23 @@
+{#- Dossiers lisibles : case « folder » envoyée avec les filtres. Conteneurs (parents d'un dossier
+    visible, non lisibles eux-mêmes) : case sans nom, qui ne sert qu'à cocher leurs sous-dossiers. -#}
+{%- macro checkbox(n) -%}
+  {%- if n.readable -%}
+  <input type="checkbox" name="folder" value="{{ n.rel }}" {% if n.writable %}data-writable="{{ n.rel }}"{% endif %} {% if n.rel in selected %}checked{% endif %}>
+  {%- else -%}
+  <input type="checkbox" data-container="1" title="Cocher les dossiers visibles en dessous">
+  {%- endif -%}
+{%- endmacro -%}
 {%- macro node(n, depth) -%}
-  {%- set checked = n.rel in selected -%}
   {%- if n.children %}
-  <details class="node" {% if depth < 1 %}open{% endif %}>
+  <details class="node{% if not n.readable %} container{% endif %}" {% if depth < 1 or not n.readable %}open{% endif %}>
     <summary>
-      <label><input type="checkbox" name="folder" value="{{ n.rel }}" {% if checked %}checked{% endif %}>
-        {{ n.name }}</label> <span class="count">{{ n.count }}</span>
+      <label>{{ checkbox(n) }} {{ n.name }}</label> <span class="count">{{ n.count }}</span>
     </summary>
     {% for c in n.children %}{{ node(c, depth + 1) }}{% endfor %}
   </details>
   {%- else %}
   <div class="node leaf">
-    <label><input type="checkbox" name="folder" value="{{ n.rel }}" {% if checked %}checked{% endif %}>
-      {{ n.name }}</label> <span class="count">{{ n.count }}</span>
+    <label>{{ checkbox(n) }} {{ n.name }}</label> <span class="count">{{ n.count }}</span>
   </div>
   {%- endif %}
 {%- endmacro -%}

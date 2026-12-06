@@ -1,0 +1,10 @@
+<div class="link-result">
+  <div class="row">
+    <input id="link-{{ token[:8] }}" value="{{ url }}" readonly>
+    <button type="button" data-copy="link-{{ token[:8] }}">Copier</button>
+  </div>
+  <p class="hint">Envoyez ce lien à qui vous voulez : il donne accès à cette trace sans compte.
+    Vous le retrouverez dans <a href="{{ url_for('main.account') }}">Mon compte</a>.</p>
+  <button type="button" class="link small" hx-post="{{ url_for('main.delete_link', token=token) }}"
+          hx-target="closest .link-result" hx-confirm="Supprimer ce lien ? Il ne fonctionnera plus.">Supprimer le lien</button>
+</div>

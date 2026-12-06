@@ -1,16 +1,11 @@
-# web/auth.py — Comptes, sessions et protection CSRF
+# web/auth.py — Clé de session, limitation des tentatives de connexion et protection CSRF
 """
-Les comptes sont lus dans le même config.yaml que l'application Streamlit :
+Les comptes sont dans la base SQLite (voir accounts.py). De config.yaml, seule la section
+« cookie » est encore lue :
 
-    credentials:
-      usernames:
-        admin: {name: Administrateur, password: "$2b$12$…"}   # hachage bcrypt
     cookie:
-      key: …            # clé de signature des sessions
-      expiry_days: 30
-
-Tout compte connecté a les droits d'écriture (upload, dossiers, étiquettes, publication).
-Sans connexion, seul le dossier Public est visible, en lecture.
+      key: …            # clé de signature des sessions (secrète)
+      expiry_days: 30   # durée d'une session
 """
 import hmac
 import logging
@@ -19,9 +14,8 @@ import threading
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass
-from typing import Dict, Optional
+from typing import Optional
 
-import bcrypt
 import yaml
 
 log = logging.getLogger(__name__)
@@ -30,57 +24,26 @@ PLACEHOLDER_KEYS = {"some_signature_key_change_this_in_production", "", None}
 MAX_FAILURES = 5                 # Échecs de connexion tolérés par adresse…
 FAILURE_WINDOW_S = 15 * 60       # …sur cette durée
 
-# Hachage factice : vérifier un mot de passe pour un compte inconnu prend le même temps
-_DUMMY_HASH = bcrypt.hashpw(b"geocoucou", bcrypt.gensalt(rounds=12))
-
 
 @dataclass
-class User:
-    username: str
-    name: str
-
-
-@dataclass
-class AuthConfig:
-    users: Dict[str, dict]
+class SessionConfig:
     cookie_key: Optional[str] = None
     expiry_days: float = 30
 
 
-def load_auth_config(path: Optional[str]) -> AuthConfig:
-    """Lit config.yaml ; un fichier absent donne une configuration sans compte"""
+def load_session_config(path: Optional[str]) -> SessionConfig:
+    """Lit la section cookie de config.yaml (fichier absent : valeurs par défaut)"""
     if not path:
-        return AuthConfig(users={})
+        return SessionConfig()
     try:
         with open(path, "r", encoding="utf-8") as f:
             config = yaml.safe_load(f) or {}
     except FileNotFoundError:
-        log.warning("Fichier de comptes introuvable : %s (aucune connexion possible)", path)
-        return AuthConfig(users={})
-    users = {str(k).lower(): v for k, v in
-             ((config.get("credentials") or {}).get("usernames") or {}).items()}
+        return SessionConfig()
     cookie = config.get("cookie") or {}
     key = cookie.get("key")
-    return AuthConfig(users=users,
-                      cookie_key=None if key in PLACEHOLDER_KEYS else str(key),
-                      expiry_days=float(cookie.get("expiry_days") or 30))
-
-
-def check_password(config: AuthConfig, username: str, password: str) -> Optional[User]:
-    entry = config.users.get((username or "").strip().lower())
-    stored = (entry or {}).get("password") or ""
-    try:
-        valid = bcrypt.checkpw((password or "").encode("utf-8"),
-                               stored.encode("utf-8") if entry else _DUMMY_HASH)
-    except ValueError:  # Hachage mal formé dans config.yaml
-        log.error("Mot de passe mal haché pour le compte %r dans config.yaml", username)
-        valid = False
-    if not (entry and valid):
-        return None
-    username = (username or "").strip().lower()
-    return User(username=username, name=str(entry.get("name") or username))
-
-
+    return SessionConfig(cookie_key=None if key in PLACEHOLDER_KEYS else str(key),
+                         expiry_days=float(cookie.get("expiry_days") or 30))
 class LoginThrottle:
     """Limite les tentatives de connexion par adresse IP (en mémoire)"""
 

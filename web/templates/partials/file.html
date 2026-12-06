@@ -17,7 +17,17 @@
   </dl>
   {% if r.description %}<p class="description">{{ r.description }}</p>{% endif %}
 
-  {% if full_access %}
+  {% if rights.link %}
+  <section>
+    <h3>Partager par un lien</h3>
+    <div id="link-box">
+      <button type="button" hx-post="{{ url_for('main.file_link', file_id=r.id) }}" hx-target="#link-box">🔗 Créer un lien secret</button>
+      <p class="hint">Toute personne ayant le lien pourra voir et télécharger cette trace, sans compte.</p>
+    </div>
+  </section>
+  {% endif %}
+
+  {% if rights.tags %}
   <section>
     <h3>Étiquettes</h3>
     <form hx-post="{{ url_for('main.set_tags', file_id=r.id) }}" hx-target="#tags-msg" hx-disabled-elt="find button" class="row">
@@ -27,8 +37,9 @@
     <p class="hint">Seul le champ des étiquettes du fichier est modifié ; l'original est d'abord sauvegardé.</p>
     <div id="tags-msg"></div>
   </section>
+  {% endif %}
 
-  {% if not r.is_public %}
+  {% if rights.publish %}
   <section>
     <h3>Publier dans {{ public_folder }}</h3>
     <form hx-post="{{ url_for('main.publish_file', file_id=r.id) }}" hx-target="#publish-msg" hx-disabled-elt="find button" class="stack">
@@ -48,6 +59,5 @@
     </form>
     <div id="publish-msg"></div>
   </section>
-  {% endif %}
   {% endif %}
 </article>

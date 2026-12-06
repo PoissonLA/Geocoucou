@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 from gpx_core import build_tree
-from gpx_index import PUBLIC_FOLDER, GPXIndex, RefreshReport
+from gpx_index import GPXIndex, RefreshReport
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +42,8 @@ class FolderNode:
     rel: str                           # Chemin relatif à la racine (« / »), '' pour la racine
     count: int                         # Nombre de GPX dans le dossier et ses sous-dossiers
     children: List["FolderNode"] = field(default_factory=list)
+    readable: bool = True              # False : simple conteneur d'un dossier visible
+    writable: bool = False
 
     def walk(self):
         yield self
@@ -57,7 +59,7 @@ class Library:
         self.db_path = db_path
         self.status = RefreshStatus()
         self._lock = threading.Lock()
-        self._tree_cache: Dict[bool, tuple] = {}
+        self._tree_cache: Dict[str, tuple] = {}
         self._periodic: Optional[threading.Thread] = None
         # Crée la base (ou la met au bon schéma) dès maintenant, dans le thread principal
         with self.open_index():
@@ -137,17 +139,11 @@ class Library:
     def invalidate_tree(self) -> None:
         self._tree_cache.clear()
 
-    def tree(self, full_access: bool) -> Optional[FolderNode]:
-        """Arborescence visible : toute la bibliothèque, ou seulement Public (None s'il n'existe pas)"""
-        cached = self._tree_cache.get(full_access)
+    def full_tree(self) -> FolderNode:
+        """Arborescence complète (gardée en cache quelques secondes)"""
+        cached = self._tree_cache.get("full")
         if cached and time.monotonic() - cached[0] < TREE_CACHE_SECONDS:
             return cached[1]
-        if full_access:
-            start, prefix = self.root, ""
-        else:
-            start, prefix = os.path.join(self.root, PUBLIC_FOLDER), PUBLIC_FOLDER
-            if not os.path.isdir(start):
-                return None
 
         def convert(node: dict, rel: str) -> FolderNode:
             return FolderNode(
@@ -155,15 +151,32 @@ class Library:
                 children=[convert(c, f"{rel}/{c['name']}" if rel else c["name"])
                           for c in node["children"]])
 
-        tree = convert(build_tree(start), prefix)
-        if full_access:
-            tree.name = os.path.basename(self.root) or self.root
-        self._tree_cache[full_access] = (time.monotonic(), tree)
+        tree = convert(build_tree(self.root), "")
+        tree.name = os.path.basename(self.root) or self.root
+        self._tree_cache["full"] = (time.monotonic(), tree)
         return tree
 
-    def folders(self, full_access: bool) -> List[str]:
-        tree = self.tree(full_access)
-        return [n.rel for n in tree.walk()] if tree else []
+    def tree(self, access) -> Optional[FolderNode]:
+        """Arborescence visible avec ces droits : les dossiers lisibles, et leurs parents comme
+        simples conteneurs (sans leurs autres sous-dossiers) ; None si rien n'est visible"""
+
+        def filtered(node: FolderNode, inherited: bool) -> Optional[FolderNode]:
+            readable = inherited or access.can_read_folder(node.rel)
+            children = [c for c in (filtered(c, readable) for c in node.children) if c]
+            if not readable and not children:
+                return None
+            return FolderNode(name=node.name, rel=node.rel,
+                              count=node.count if readable else sum(c.count for c in children),
+                              children=children, readable=readable, writable=access.can_write(node.rel))
+
+        return filtered(self.full_tree(), False)
+
+    def folders(self, access, writable: bool = False) -> List[str]:
+        """Dossiers lisibles (ou modifiables) avec ces droits"""
+        tree = self.tree(access)
+        if not tree:
+            return []
+        return [n.rel for n in tree.walk() if (n.writable if writable else n.readable)]
 
     # -- Fichiers ----------------------------------------------------------------------------
 

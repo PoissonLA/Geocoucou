@@ -7,13 +7,14 @@ import re
 import tempfile
 import unittest
 
-import bcrypt
-
+import web.accounts
 from gpx_tags import backup_path, read_tags
 from tests.test_gpx_index import ALPS, FLAT, WAYPOINTS_ONLY, track_gpx
 from web import create_app
+from web.accounts import AccountStore
 
 PASSWORD = "s3cret-pass"
+web.accounts.BCRYPT_ROUNDS = 4  # Tests rapides
 
 
 def sha(path):
@@ -23,10 +24,6 @@ def sha(path):
 
 class WebTestCase(unittest.TestCase):
     local = False
-
-    @classmethod
-    def setUpClass(cls):
-        cls.password_hash = bcrypt.hashpw(PASSWORD.encode(), bcrypt.gensalt(rounds=4)).decode()
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -38,14 +35,22 @@ class WebTestCase(unittest.TestCase):
         self.write("Public/points.gpx", WAYPOINTS_ONLY)
         self.write("Public/Rando/balade.gpx", track_gpx(
             [(44.0, 3.0, 500, None), (44.01, 3.0, 520, None)], name="Balade", tags="Randonnée"))
+        self.write("Privé/marie/sortie.gpx", track_gpx(
+            [(46.0, 4.0, 300, None), (46.02, 4.0, 350, None)], tags="Marie, Vélo"))
+        self.write("Privé/marie/Vacances/plage.gpx", FLAT)
+        self.write("Privé/paul/secret.gpx", FLAT.replace("Vélo", "Paul"))
         self.auth = os.path.join(self._tmp.name, "config.yaml")
         with open(self.auth, "w", encoding="utf-8") as f:
-            f.write("credentials:\n  usernames:\n    marie:\n      name: Marie\n"
-                    f"      password: '{self.password_hash}'\n"
-                    "cookie:\n  key: test-key\n  name: c\n  expiry_days: 3\n")
+            f.write("cookie:\n  key: test-key\n  name: c\n  expiry_days: 3\n")
+        self.accounts_db = os.path.join(self._tmp.name, "accounts.sqlite")
+        with AccountStore(self.accounts_db) as store:
+            for username, folder, admin in (("LAP", "Privé/LA", True), ("marie", "Privé/marie", False),
+                                             ("paul", "Privé/paul", False)):
+                store.create(username, folder, name=username.capitalize(), is_admin=admin,
+                             password=PASSWORD, must_change=False)
         self.app = create_app(self.root, local=self.local, auth_config=self.auth,
                               db_path=os.path.join(self._tmp.name, "index.sqlite"),
-                              refresh_on_start=False, testing=True)
+                              accounts_db=self.accounts_db, refresh_on_start=False, testing=True)
         self.library = self.app.extensions["geocoucou_library"]
         self.library.refresh()
         self.client = self.app.test_client()
@@ -68,7 +73,7 @@ class WebTestCase(unittest.TestCase):
     def post(self, url, data=None, **kwargs):
         return self.client.post(url, data=data or {}, headers={"X-CSRF-Token": self.csrf()}, **kwargs)
 
-    def login(self, password=PASSWORD, username="marie"):
+    def login(self, password=PASSWORD, username="LAP"):
         return self.client.post("/login", data={"username": username, "password": password,
                                                 "_csrf": self.csrf()})
 
@@ -174,13 +179,13 @@ class LoginTest(WebTestCase):
     def test_login_and_logout(self):
         resp = self.login()
         self.assertEqual(resp.status_code, 302)
-        self.assertEqual(set(self.results()), {"points.gpx", "balade.gpx", "col.gpx", "plat.gpx"})
-        self.assertIn("Marie", self.client.get("/").get_data(as_text=True))
+        self.assertEqual(set(self.results()), {"points.gpx", "balade.gpx", "col.gpx", "plat.gpx", "sortie.gpx", "plage.gpx", "secret.gpx"})
+        self.assertIn("Lap", self.client.get("/").get_data(as_text=True))
         self.post("/logout")
         self.assertEqual(set(self.results()), {"points.gpx", "balade.gpx"})
 
     def test_username_case_insensitive(self):
-        self.assertEqual(self.login(username="Marie").status_code, 302)
+        self.assertEqual(self.login(username="lap").status_code, 302)
 
     def test_throttle(self):
         for _ in range(5):
@@ -203,7 +208,8 @@ class FiltersTest(WebTestCase):
     def test_tags(self):
         self.assertEqual(set(self.results("?tag=randonnee")), {"col.gpx", "balade.gpx"})
         self.assertEqual(set(self.results("?tag=Randonnée&tag=Alpes")), {"col.gpx"})
-        self.assertEqual(set(self.results("?tag=Alpes&tag=Vélo&tag_mode=any")), {"col.gpx", "plat.gpx"})
+        self.assertEqual(set(self.results("?tag=Alpes&tag=Vélo&tag_mode=any")),
+                         {"col.gpx", "plat.gpx", "sortie.gpx", "plage.gpx"})
 
     def test_folders_and_criteria(self):
         self.assertEqual(set(self.results("?folder=Velo&folder=Public")), {"plat.gpx", "points.gpx"})
@@ -213,11 +219,11 @@ class FiltersTest(WebTestCase):
         self.assertEqual(set(self.results("?q=belle")), {"col.gpx"})
 
     def test_invalid_values_ignored(self):
-        self.assertEqual(len(self.results("?min_km=abc&date_from=hier&order=drop")), 4)
-        self.assertEqual(len(self.results("?min_km=nan")), 4)
+        self.assertEqual(len(self.results("?min_km=abc&date_from=hier&order=drop")), 7)
+        self.assertEqual(len(self.results("?min_km=nan")), 7)
         # Dossiers hors de la racine ignorés (et non une erreur)
-        self.assertEqual(len(self.results("?folder=/etc")), 4)
-        self.assertEqual(len(self.results("?folder=../x")), 4)
+        self.assertEqual(len(self.results("?folder=/etc")), 7)
+        self.assertEqual(len(self.results("?folder=../x")), 7)
 
     def test_texts_escaped(self):
         self.write("Velo/xss.gpx", track_gpx([(48.0, 2.0, 1, None), (48.01, 2.0, 1, None)],
@@ -265,7 +271,7 @@ class WriteActionsTest(WebTestCase):
         resp = self.post("/actions/upload", data={
             "folder": "../", "files": [(io.BytesIO(FLAT.encode()), "x.gpx")]},
             content_type="multipart/form-data")
-        self.assertIn("❌", resp.get_data(as_text=True))
+        self.assertIn("msg error", resp.get_data(as_text=True))
         self.assertFalse(os.path.exists(os.path.join(self._tmp.name, "x.gpx")))
 
     def test_mkdir(self):
@@ -331,7 +337,7 @@ class WriteActionsTest(WebTestCase):
         self.assertIn("ajout.gpx", self.results())
         status = self.client.get("/partials/status?was_running=1")
         self.assertIn("library-changed", status.headers.get("HX-Trigger", ""))
-        self.assertIn("5 traces", status.get_data(as_text=True))
+        self.assertIn("8 traces", status.get_data(as_text=True))
 
     def test_errors_listed(self):
         self.write("Velo/casse.gpx", "<gpx><trk>")
@@ -344,7 +350,7 @@ class LocalModeTest(WebTestCase):
     local = True
 
     def test_full_access_without_login(self):
-        self.assertEqual(len(self.results()), 4)
+        self.assertEqual(len(self.results()), 7)
         self.assertIn("Ajouter des traces", self.client.get("/").get_data(as_text=True))
         self.assertEqual(self.client.get("/login").status_code, 302)
         resp = self.post("/actions/mkdir", data={"parent": "", "name": "Neuf"})

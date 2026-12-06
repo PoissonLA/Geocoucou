@@ -4,7 +4,9 @@ Lancement : python -m web --help
 
 Configuration (arguments de create_app, sinon variables d'environnement) :
   GPX_ROOT_FOLDER            dossier racine des traces (obligatoire)
-  GPX_AUTH_CONFIG            fichier des comptes (défaut : config.yaml)
+  GEOCOUCOU_ACCOUNTS_DB      base des comptes (défaut : ~/.local/share/geocoucou/accounts.sqlite)
+  GEOCOUCOU_PRIVATE_FOLDER   dossier contenant les dossiers personnels (défaut : Privé)
+  GPX_AUTH_CONFIG            config.yaml, dont seule la section cookie est lue (défaut : ./config.yaml)
   GPX_INDEX_PATH             emplacement de l'index SQLite (défaut : ~/.local/share/geocoucou/)
   GEOCOUCOU_SECRET_KEY       clé de signature des sessions (défaut : cookie.key de config.yaml)
   GEOCOUCOU_REFRESH_MINUTES  rafraîchissement automatique de l'index (défaut : 15, 0 = jamais)
@@ -17,11 +19,13 @@ import secrets
 from datetime import timedelta
 from typing import Optional
 
-from flask import Flask, abort, g, request, session
+from flask import Flask, abort, g, redirect, request, session, url_for
 
 from gpx_files import MAX_UPLOAD_BYTES
 
-from .auth import LoginThrottle, User, csrf_valid, load_auth_config, new_csrf_token
+from .access import DEFAULT_PRIVATE_FOLDER, build_access, private_container
+from .accounts import AccountStore, default_accounts_path
+from .auth import LoginThrottle, csrf_valid, load_session_config, new_csrf_token
 from .library import Library
 
 log = logging.getLogger(__name__)
@@ -67,8 +71,13 @@ def _env_flag(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "oui")
 
 
+# Pages accessibles tant que le mot de passe provisoire n'a pas été changé
+_ALLOWED_BEFORE_PASSWORD_CHANGE = {"main.change_password", "main.logout", "main.logo", "static"}
+
+
 def create_app(root: Optional[str] = None, *, local: bool = False, auth_config: Optional[str] = None,
-               db_path: Optional[str] = None, secret_key: Optional[str] = None,
+               db_path: Optional[str] = None, accounts_db: Optional[str] = None,
+               secret_key: Optional[str] = None,
                refresh_on_start: bool = True, refresh_minutes: Optional[float] = None,
                testing: bool = False) -> Flask:
     """Crée l'application.
@@ -79,10 +88,14 @@ def create_app(root: Optional[str] = None, *, local: bool = False, auth_config: 
     root = root or os.environ.get("GPX_ROOT_FOLDER")
     if not root:
         raise RuntimeError("Dossier racine non défini (argument --root ou variable GPX_ROOT_FOLDER)")
-    auth = load_auth_config(None if local else (
+    auth = load_session_config(None if local else (
         auth_config or os.environ.get("GPX_AUTH_CONFIG") or os.path.join(os.getcwd(), "config.yaml")))
-    if not local and not auth.users:
-        log.warning("Aucun compte configuré : seul le dossier Public sera accessible")
+    accounts_db = None if local else (accounts_db or default_accounts_path())
+    if accounts_db:
+        with AccountStore(accounts_db) as store:  # Crée la base si besoin
+            if not store.count():
+                log.warning("Aucun compte dans %s : seul le dossier Public sera accessible "
+                            "(python -m web.accounts --help)", accounts_db)
 
     app = Flask(__name__)
     secret = secret_key or os.environ.get("GEOCOUCOU_SECRET_KEY") or auth.cookie_key
@@ -103,7 +116,7 @@ def create_app(root: Optional[str] = None, *, local: bool = False, auth_config: 
         MAX_CONTENT_LENGTH=4 * MAX_UPLOAD_BYTES,
         MAX_FORM_MEMORY_SIZE=1024 * 1024,
         LOCAL_MODE=local,
-        AUTH=auth,
+        ACCOUNTS_DB=accounts_db,
         BASEMAPS=BASEMAPS,
         PROJECT_DIR=PROJECT_DIR,
     )
@@ -112,6 +125,8 @@ def create_app(root: Optional[str] = None, *, local: bool = False, auth_config: 
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
     library = Library(root, db_path)
+    app.config["PRIVATE_FOLDER"] = private_container(
+        library.root, os.environ.get("GEOCOUCOU_PRIVATE_FOLDER") or DEFAULT_PRIVATE_FOLDER)
     app.extensions["geocoucou_library"] = library
     app.extensions["geocoucou_throttle"] = LoginThrottle()
 
@@ -119,15 +134,32 @@ def create_app(root: Optional[str] = None, *, local: bool = False, auth_config: 
     def load_user_and_check_csrf():
         if "_csrf" not in session:
             session["_csrf"] = new_csrf_token()
-        user = session.get("user")
-        g.user = User(**user) if user and user.get("username") in auth.users else None
-        if user and g.user is None:
-            session.pop("user", None)  # Compte supprimé de config.yaml entre-temps
-        g.full_access = local or g.user is not None
+        g.accounts = AccountStore(accounts_db) if accounts_db else None
+        account = None
+        uid = session.get("uid")
+        if uid is not None and g.accounts is not None:
+            account = g.accounts.get_by_id(uid)
+            # Compte supprimé ou désactivé, mot de passe changé ailleurs : session terminée
+            if account is None or account.disabled or session.get("pwv") != account.password_version:
+                for key in ("uid", "pwv"):
+                    session.pop(key, None)
+                account = None
+        g.account = account
+        g.access = build_access(g.accounts, account, session.get("links", []), local=local)
         if request.method not in ("GET", "HEAD", "OPTIONS"):
             given = request.headers.get("X-CSRF-Token") or request.form.get("_csrf")
             if not csrf_valid(session.get("_csrf"), given):
                 abort(400, description="Jeton de sécurité invalide : rechargez la page.")
+        if account and account.must_change_password and request.endpoint not in _ALLOWED_BEFORE_PASSWORD_CHANGE:
+            if request.headers.get("HX-Request"):
+                abort(403)
+            return redirect(url_for("main.change_password"))
+
+    @app.teardown_request
+    def close_accounts(exc=None):
+        store = g.pop("accounts", None)
+        if store is not None:
+            store.close()
 
     @app.after_request
     def security_headers(response):
@@ -143,9 +175,11 @@ def create_app(root: Optional[str] = None, *, local: bool = False, auth_config: 
 
     @app.context_processor
     def template_globals():
-        return {"csrf_token": session.get("_csrf", ""), "current_user": g.get("user"),
-                "full_access": g.get("full_access", False), "local_mode": local,
-                "accounts_configured": bool(auth.users)}
+        access = g.get("access")
+        return {"csrf_token": session.get("_csrf", ""), "current_user": g.get("account"),
+                "access": access, "is_admin": bool(access and access.admin),
+                "can_write_somewhere": bool(access and (access.admin or access.write)),
+                "local_mode": local, "accounts_enabled": accounts_db is not None}
 
     from .views import bp
     app.register_blueprint(bp)

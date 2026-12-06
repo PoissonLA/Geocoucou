@@ -5,10 +5,10 @@
   <script src="{{ url_for('static', filename='app.js') }}" defer></script>
 {% endblock %}
 {% block topbar %}
-  {% if full_access %}
+  {% if is_admin %}
   <div id="status" hx-get="{{ url_for('main.status') }}" hx-trigger="load" hx-swap="outerHTML"></div>
-  {% elif not local_mode %}
-  <span class="hint">Traces publiques — connectez-vous pour voir toute la bibliothèque.</span>
+  {% elif not current_user and not local_mode %}
+  <span class="hint">Traces publiques — connectez-vous pour voir vos traces.</span>
   {% endif %}
 {% endblock %}
 {% block body %}
@@ -22,7 +22,7 @@
 
       <details class="panel" open>
         <summary>Dossiers <button type="button" class="link small" id="folders-clear">Tout décocher</button></summary>
-        <p class="hint">Aucun dossier coché : toute la bibliothèque{% if not full_access %} publique{% endif %}.</p>
+        <p class="hint">Aucun dossier coché : tout ce qui vous est accessible.</p>
         <div id="tree" class="tree" data-url="{{ url_for('main.tree') }}"></div>
       </details>
 
@@ -77,7 +77,7 @@
       </label>
     </details>
 
-    {% if full_access %}
+    {% if can_write_somewhere %}
     <details class="panel">
       <summary>Ajouter des traces</summary>
       <form hx-post="{{ url_for('main.upload') }}" hx-encoding="multipart/form-data"
