@@ -156,3 +156,9 @@ streamlit run app.py
 ```
 python -m unittest discover tests
 ```
+
+## Licence
+
+Code sous licence MIT (voir `LICENSE`) : libre d'utilisation, de modification et de
+redistribution, en conservant la mention de copyright. Les bibliothèques incluses dans
+`web/static/vendor/` (Leaflet, Leaflet.markercluster, htmx) gardent leur propre licence.
