@@ -32,6 +32,7 @@ from typing import Dict, List, Optional, Tuple
 import gpxpy
 import gpxpy.gpx as G
 
+from gpx_files import FileOperationError, resolve_folder, validate_gpx_filename, validate_name
 from gpx_index import PUBLIC_FOLDER
 
 CREATOR = "Geocoucou"
@@ -263,18 +264,20 @@ def _is_our_publication(path: str) -> bool:
 
 
 def public_destination(root: str, to: str, filename: str) -> str:
-    """Chemin de destination sous <racine>/Public, sans possibilité d'en sortir"""
-    public = os.path.realpath(os.path.join(root, PUBLIC_FOLDER))
-    if os.path.basename(filename) != filename or not filename.lower().endswith(".gpx") \
-            or filename.startswith("."):
+    """Chemin de destination sous <racine>/Public, sans possibilité d'en sortir
+    (mêmes règles de nommage que l'upload : voir gpx_files)"""
+    if "/" in filename or "\\" in filename:
         raise PublishError(f"Nom de fichier invalide : {filename}")
-    parts = [p for p in to.replace("\\", "/").split("/") if p not in ("", ".")]
-    if any(p == ".." or p.startswith(".") for p in parts):
-        raise PublishError(f"Dossier de destination invalide : {to}")
-    destination = os.path.realpath(os.path.join(public, *parts, filename))
-    if os.path.commonpath([public, destination]) != public:
-        raise PublishError(f"La destination doit être dans {PUBLIC_FOLDER}/ : {to}")
-    return destination
+    try:
+        name = validate_gpx_filename(filename)
+        parts = [p for p in to.replace("\\", "/").split("/") if p not in ("", ".")]
+        if any(p == ".." for p in parts):
+            raise FileOperationError(f"Dossier de destination invalide : {to}")
+        parts = [validate_name(p, "Nom de dossier") for p in parts]
+        folder = resolve_folder(root, "/".join([PUBLIC_FOLDER] + parts), must_exist=False)
+    except FileOperationError as e:
+        raise PublishError(str(e)) from e
+    return os.path.join(folder, name)
 
 
 def publish(source: str, root: str, to: str = "", name: Optional[str] = None,
