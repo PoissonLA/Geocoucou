@@ -118,6 +118,7 @@ class ElevationProfile:
     min_elevation: Optional[float]
     max_elevation: Optional[float]
     elevation_gain: float
+    coords: List[LatLon] = field(default_factory=list)  # Position (lat, lon) de chaque point du profil
 
     @property
     def has_data(self) -> bool:
@@ -501,11 +502,12 @@ def compute_elevation_profile(file_path: str) -> ElevationProfile:
     Les segments sont mis bout à bout sans compter la distance entre eux ; les points
     sans altitude comptent pour la distance mais n'apparaissent pas dans le profil.
     """
-    with open(file_path, 'r', encoding='utf-8') as f:
+    with open(file_path, 'r', encoding='utf-8-sig') as f:
         gpx = gpxpy.parse(f)
 
     distances: List[float] = []
     elevations: List[float] = []
+    coords: List[LatLon] = []
     cumulative_km = 0.0
     for track in gpx.tracks:
         for segment in track.segments:
@@ -517,6 +519,7 @@ def compute_elevation_profile(file_path: str) -> ElevationProfile:
                 if point.elevation is not None:
                     distances.append(cumulative_km)
                     elevations.append(point.elevation)
+                    coords.append((point.latitude, point.longitude))
 
     return ElevationProfile(
         distances_km=distances,
@@ -525,6 +528,7 @@ def compute_elevation_profile(file_path: str) -> ElevationProfile:
         min_elevation=min(elevations) if elevations else None,
         max_elevation=max(elevations) if elevations else None,
         elevation_gain=elevation_gain(elevations),
+        coords=coords,
     )
 
 

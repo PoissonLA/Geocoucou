@@ -525,12 +525,55 @@ class GPXIndex:
             "FROM files f WHERE f.path = ?", (rel,)).fetchone()
         return self._record(row) if row else None
 
-    def all_tags(self) -> List[Tuple[str, int]]:
-        """Étiquettes utilisées et nombre de fichiers, des plus fréquentes aux plus rares"""
+    def get_by_id(self, file_id: int) -> Optional[FileRecord]:
+        """Fiche d'un fichier d'après son identifiant (qui change quand le fichier est relu)"""
+        row = self.conn.execute(
+            "SELECT f.*, (SELECT json_group_array(tag) FROM "
+            "(SELECT tag FROM tags WHERE file_id = f.id ORDER BY position)) AS tags_json "
+            "FROM files f WHERE f.id = ?", (int(file_id),)).fetchone()
+        return self._record(row) if row else None
+
+    def all_tags(self, public_only: bool = False) -> List[Tuple[str, int]]:
+        """Étiquettes utilisées et nombre de fichiers, des plus fréquentes aux plus rares
+        (public_only : seulement celles des fichiers publics)"""
         rows = self.conn.execute(
             "SELECT MIN(t.tag) AS tag, COUNT(*) AS n FROM tags t JOIN files f ON f.id = t.file_id "
-            "WHERE f.error IS NULL GROUP BY t.tag_key ORDER BY n DESC, fold(MIN(t.tag))")
+            "WHERE f.error IS NULL" + (" AND f.is_public = 1" if public_only else "") +
+            " GROUP BY t.tag_key ORDER BY n DESC, fold(MIN(t.tag))")
         return [(r["tag"], r["n"]) for r in rows]
+
+    def geometries(self, ids: Iterable[int], public_only: bool = False) -> Dict[int, Dict[str, list]]:
+        """Géométries simplifiées des fichiers donnés, lues dans l'index (sans relire les GPX) :
+        id → {"tracks": [...], "routes": [...], "waypoints": [...]}.
+        Chaque trace/route : {"geometry": [[lat, lon], …], "length_m", "elevation_gain_m"} ;
+        chaque waypoint : {"name", "lat", "lon", "icon", "description"}.
+        Les id inconnus (ou non publics avec public_only) sont absents du résultat."""
+        ids = sorted({int(i) for i in ids})
+        result: Dict[int, Dict[str, list]] = {}
+        for chunk_start in range(0, len(ids), 500):  # Limite du nombre de paramètres SQLite
+            requested = ids[chunk_start:chunk_start + 500]
+            marks = ", ".join("?" * len(requested))
+            chunk = [row["id"] for row in self.conn.execute(
+                f"SELECT id FROM files WHERE id IN ({marks})"
+                + (" AND is_public = 1" if public_only else ""), requested)]
+            if not chunk:
+                continue
+            marks = ", ".join("?" * len(chunk))
+            for file_id in chunk:
+                result[file_id] = {"tracks": [], "routes": [], "waypoints": []}
+            for row in self.conn.execute(
+                    f"SELECT file_id, kind, length_m, elevation_gain_m, geometry FROM lines "
+                    f"WHERE file_id IN ({marks}) ORDER BY file_id, kind, position", chunk):
+                result[row["file_id"]]["tracks" if row["kind"] == "track" else "routes"].append({
+                    "geometry": json.loads(row["geometry"]), "length_m": row["length_m"],
+                    "elevation_gain_m": row["elevation_gain_m"]})
+            for row in self.conn.execute(
+                    f"SELECT file_id, name, lat, lon, icon, description FROM waypoints "
+                    f"WHERE file_id IN ({marks}) ORDER BY file_id, position", chunk):
+                result[row["file_id"]]["waypoints"].append({
+                    "name": row["name"], "lat": row["lat"], "lon": row["lon"],
+                    "icon": row["icon"], "description": row["description"]})
+        return result
 
     def folder_counts(self) -> Dict[str, int]:
         """Nombre de fichiers GPX lisibles par dossier (non récursif)"""
