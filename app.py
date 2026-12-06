@@ -1,20 +1,21 @@
 # app.py — Bibliothèque GPX locale (lecture d'un dossier et affichage sur carte)
+# La logique métier (lecture GPX, statistiques, arborescence…) est dans gpx_core.py ;
+# ce fichier ne contient que l'interface Streamlit, le rendu Folium et le mode CLI.
 import os
 import sys
 import argparse
 import tempfile
 import json
+import logging
 import yaml
-from dataclasses import dataclass
-from typing import List, Dict, Optional, Tuple
-from pathlib import Path
+from html import escape
+from typing import List, Dict, Optional
 
 ST_AVAILABLE = False
 AUTH_AVAILABLE = False
 try:
     import streamlit as st
     from streamlit_folium import st_folium
-    import streamlit.components.v1 as components
     ST_AVAILABLE = True
     try:
         import streamlit_authenticator as stauth
@@ -24,479 +25,53 @@ try:
 except Exception:
     st = None
     st_folium = None
-    components = None
     stauth = None
 
 try:
-    import gpxpy
     import folium
     from folium.plugins import MarkerCluster
-    import requests
     import plotly.graph_objects as go
-    import math
-except ModuleNotFoundError as e:
+except ModuleNotFoundError:
     print("[ERREUR] Modules requis manquants (gpxpy, folium, plotly).",
           file=sys.stderr)
     raise
 
-# ---------------------------------------------------------------------------------------------
-# Structures de données
-# ---------------------------------------------------------------------------------------------
+from gpx_core import (
+    GPXLibrary,
+    ElevationProfile,
+    LatLon,
+    build_tree,
+    compute_elevation_profile,
+    emoji_for_icon,
+    geocode,
+    write_csv,
+)
+from gpx_index import GPXIndex
 
 
-@dataclass
-class TrackData:
-    """Données d'une trace GPX"""
-    file_path: str
-    folder_path: str
-    name: str
-    track: gpxpy.gpx.GPXTrack
-    segment: gpxpy.gpx.GPXTrackSegment
-    points: List[gpxpy.gpx.GPXTrackPoint]
-    length: float
-    elevation_gain: float
-    start_time: Optional[str]
-    end_time: Optional[str]
-    keywords: List[str]  # Mots-clés extraits du chemin
-    description: Optional[str] = None  # Description de la trace
+def _fragment(func):
+    """st.fragment si Streamlit est disponible (permet l'import en mode CLI)"""
+    return st.fragment(func) if ST_AVAILABLE else func
 
 
-@dataclass
-class RouteData:
-    """Données d'une route GPX"""
-    file_path: str
-    folder_path: str
-    name: str
-    route: gpxpy.gpx.GPXRoute
-    points: List[gpxpy.gpx.GPXRoutePoint]
-    length: float
-    keywords: List[str]
-
-
-@dataclass
-class WaypointData:
-    """Données d'un waypoint GPX"""
-    file_path: str
-    folder_path: str
-    name: str
-    waypoint: gpxpy.gpx.GPXWaypoint
-    keywords: List[str]
-    icon: Optional[str] = None  # Icône extraite du GPX
-    description: Optional[str] = None  # Description du waypoint
-
-    @property
-    def lat(self) -> float:
-        return self.waypoint.latitude
-
-    @property
-    def lon(self) -> float:
-        return self.waypoint.longitude
+# Centre par défaut : Clermont-Ferrand, France
+DEFAULT_CENTER = (45.7772, 3.0870)
 
 # ---------------------------------------------------------------------------------------------
-# Classes principales
+# Rendu de la carte (Folium)
 # ---------------------------------------------------------------------------------------------
-
-
-class GPXProcessor:
-    """Gestionnaire pour le traitement des fichiers GPX"""
-
-    def __init__(self):
-        self.tracks: List[TrackData] = []
-        self.routes: List[RouteData] = []
-        self.waypoints: List[WaypointData] = []
-
-    def find_gpx_files(self, folders: List[str]) -> List[str]:
-        """Trouve tous les fichiers GPX dans les dossiers spécifiés"""
-        gpx_files = []
-        for folder in folders:
-            for root, _, files in os.walk(folder):
-                for f in files:
-                    if f.lower().endswith(".gpx"):
-                        gpx_files.append(os.path.join(root, f))
-        return gpx_files
-
-    def extract_keywords(self, file_path: str) -> List[str]:
-        """Extrait les mots-clés du chemin du fichier"""
-        path_parts = Path(file_path).parts
-        keywords = []
-        for part in path_parts:
-            if part and part not in ['/', '\\']:
-                keywords.append(part.lower())
-        return keywords
-
-    def extract_waypoint_icon(self, waypoint: gpxpy.gpx.GPXWaypoint) -> Optional[str]:
-        """Extrait l'icône d'un waypoint depuis les extensions GPX"""
-        try:
-            # Chercher dans les extensions pour osmand:icon
-            if hasattr(waypoint, 'extensions') and waypoint.extensions:
-                for ext in waypoint.extensions:
-                    if hasattr(ext, 'tag') and 'osmand:icon' in ext.tag:
-                        return ext.text.strip()
-
-            # Chercher dans les extensions pour sym
-            if hasattr(waypoint, 'extensions') and waypoint.extensions:
-                for ext in waypoint.extensions:
-                    if hasattr(ext, 'tag') and 'sym' in ext.tag:
-                        return ext.text.strip()
-
-            # Fallback: chercher dans les attributs du waypoint
-            if hasattr(waypoint, 'symbol') and waypoint.symbol:
-                return waypoint.symbol.strip()
-
-        except Exception:
-            return None
-
-    def extract_waypoint_description(self, waypoint: gpxpy.gpx.GPXWaypoint) -> Optional[str]:
-        """Extrait la description d'un waypoint depuis le champ <desc>"""
-        try:
-            if hasattr(waypoint, 'description') and waypoint.description:
-                return waypoint.description.strip()
-        except Exception:
-            pass
-        return None
-
-    def extract_gpx_description(self, gpx: gpxpy.gpx.GPX) -> Optional[str]:
-        """Extrait la description du fichier GPX depuis les métadonnées"""
-        try:
-            if hasattr(gpx, 'description') and gpx.description:
-                return gpx.description.strip()
-        except Exception:
-            pass
-        return None
-
-    def _load_icon_mapping(self) -> Dict[str, str]:
-        """Charge le mapping des icônes depuis le fichier JSON"""
-        icon_mapping_file = os.environ.get("ICON_MAPPING_FILE", "icon_mapping.json")
-        if os.path.exists(icon_mapping_file):
-            with open(icon_mapping_file, 'r', encoding='utf-8') as f:
-                return json.load(f)
-        return {}
-
-    def get_emoji_for_icon(self, icon: str, waypoint_name: str = "") -> str:
-        """Convertit une icône GPX en emoji approprié, en utilisant aussi le nom du waypoint"""
-        icon_mapping = self._load_icon_mapping()
-        
-        # Fallback minimal si le fichier n'existe pas
-        if not icon_mapping:
-            icon_mapping = {'waypoint': '📍', 'poi': '📍', 'marker': '📍'}
-
-        # 1. PRIORITÉ : Recherche basée sur l'icône GPX uniquement
-        if icon:
-            icon_clean = icon.lower().replace('_', ' ').replace('-', ' ').replace(',', ' ')
-            for key, emoji in icon_mapping.items():
-                if key in icon_clean or icon_clean in key:
-                    return emoji
-
-        # 2. FALLBACK : Recherche dans le nom du waypoint (en dernier recours)
-        if waypoint_name:
-            name_words = waypoint_name.lower().split()
-            for word in name_words:
-                # Nettoyer le mot (enlever ponctuation)
-                clean_word = ''.join(c for c in word if c.isalnum())
-                for key, emoji in icon_mapping.items():
-                    if clean_word == key or key in clean_word:
-                        return emoji
-
-        # 3. DÉFAUT : Emoji générique
-        return "📍"
-
-    def calculate_elevation_gain(self, points: List[gpxpy.gpx.GPXTrackPoint]) -> float:
-        """Calcule le dénivelé positif d'une trace"""
-        if len(points) < 2:
-            return 0.0
-
-        elevation_gain = 0.0
-        for i in range(1, len(points)):
-            if points[i].elevation is not None and points[i-1].elevation is not None:
-                diff = points[i].elevation - points[i-1].elevation
-                if diff > 0:
-                    elevation_gain += diff
-        return elevation_gain
-
-    def simplify_track_points(self, points: List[gpxpy.gpx.GPXTrackPoint], max_points: int = 500) -> List[gpxpy.gpx.GPXTrackPoint]:
-        """Simplifie une trace en réduisant le nombre de points pour l'affichage carte"""
-        if len(points) <= max_points:
-            return points
-
-        # Algorithme de simplification simple : prendre un point sur N
-        step = max(1, len(points) // max_points)  # S'assurer que step >= 1
-        simplified_points = []
-
-        # Toujours garder le premier et le dernier point
-        simplified_points.append(points[0])
-
-        for i in range(step, len(points) - 1, step):
-            simplified_points.append(points[i])
-
-        # Ajouter le dernier point s'il n'est pas déjà inclus
-        if simplified_points[-1] != points[-1]:
-            simplified_points.append(points[-1])
-
-        return simplified_points
-
-    def process_gpx_file(self, file_path: str, selected_folders: List[str]) -> None:
-        """Traite un fichier GPX et extrait les données"""
-        folder_path = os.path.dirname(file_path)
-        if folder_path not in selected_folders:
-            return
-
-        keywords = self.extract_keywords(file_path)
-
-        try:
-            with open(file_path, 'r', encoding='utf-8') as f:
-                gpx = gpxpy.parse(f)
-
-            # Extraire la description du fichier GPX (métadonnées)
-            gpx_description = self.extract_gpx_description(gpx)
-
-            # Traitement des tracks
-            for track in gpx.tracks:
-                for segment in track.segments:
-                    if segment.points:
-                        elevation_gain = self.calculate_elevation_gain(
-                            segment.points)
-                        bounds = track.get_time_bounds()
-                        start_time = bounds.start_time.isoformat() if bounds and bounds.start_time else None
-                        end_time = bounds.end_time.isoformat() if bounds and bounds.end_time else None
-
-                        track_data = TrackData(
-                            file_path=file_path,
-                            folder_path=folder_path,
-                            name=os.path.basename(file_path),
-                            track=track,
-                            segment=segment,
-                            points=segment.points,
-                            length=track.length_3d(),
-                            elevation_gain=elevation_gain,
-                            start_time=start_time,
-                            end_time=end_time,
-                            keywords=keywords,
-                            description=gpx_description
-                        )
-
-                        self.tracks.append(track_data)
-
-            # Traitement des routes
-            for route in gpx.routes:
-                if route.points:
-                    length = sum(p.distance_3d(route.points[i-1]) if i > 0 else 0
-                                 for i, p in enumerate(route.points))
-
-                    route_data = RouteData(
-                        file_path=file_path,
-                        folder_path=folder_path,
-                        name=os.path.basename(file_path),
-                        route=route,
-                        points=route.points,
-                        length=length,
-                        keywords=keywords
-                    )
-                    self.routes.append(route_data)
-
-            # Traitement des waypoints
-            for wpt in gpx.waypoints:
-                # Extraire l'icône et la description du waypoint
-                icon = self.extract_waypoint_icon(wpt)
-                description = self.extract_waypoint_description(wpt)
-
-                waypoint_data = WaypointData(
-                    file_path=file_path,
-                    folder_path=folder_path,
-                    name=wpt.name or os.path.basename(file_path),
-                    waypoint=wpt,
-                    keywords=keywords,
-                    icon=icon,
-                    description=description
-                )
-                self.waypoints.append(waypoint_data)
-
-        except Exception as e:
-            print(f"[ERREUR] Impossible de traiter {file_path}: {e}")
-
-    def process_folders(self, folders: List[str]) -> None:
-        """Traite tous les fichiers GPX dans les dossiers spécifiés"""
-        # Nettoyer complètement les données existantes
-        self.tracks.clear()
-        self.routes.clear()
-        self.waypoints.clear()
-
-        # Filtrage préalable : ne traiter que les dossiers sélectionnés
-        gpx_files = self.find_gpx_files(folders)
-
-        # Progress bar pour le traitement
-        progress_bar = st.progress(0)
-        status_text = st.empty()
-
-        for i, gpx_file in enumerate(gpx_files):
-            status_text.text(f"Traitement de {os.path.basename(gpx_file)}...")
-            self.process_gpx_file(gpx_file, folders)
-            progress_bar.progress((i + 1) / len(gpx_files))
-
-        status_text.text("Traitement terminé !")
-        progress_bar.empty()
-        status_text.empty()
-
-    def get_folder_colors(self) -> Dict[str, str]:
-        """Génère un mapping couleur par dossier"""
-        all_folders = set()
-        for track in self.tracks:
-            all_folders.add(track.folder_path)
-        for route in self.routes:
-            all_folders.add(route.folder_path)
-        for wpt in self.waypoints:
-            all_folders.add(wpt.folder_path)
-
-        colors = ['blue', 'green', 'red', 'orange', 'purple',
-                  'darkred', 'cadetblue', 'darkgreen', 'darkblue', 'pink']
-        return {folder: colors[i % len(colors)] for i, folder in enumerate(sorted(all_folders))}
-
-    def get_gpx_colors(self) -> Dict[str, str]:
-        """Génère un mapping couleur par fichier GPX"""
-        all_gpx_files = set()
-        for track in self.tracks:
-            all_gpx_files.add(track.file_path)
-        for route in self.routes:
-            all_gpx_files.add(route.file_path)
-        for wpt in self.waypoints:
-            all_gpx_files.add(wpt.file_path)
-
-        colors = ['blue', 'green', 'red', 'orange', 'purple',
-                  'darkred', 'crimson', 'darkblue', 'darkgreen',
-                  'cadetblue', 'darkpurple', 'pink', 'darkorange',
-                  'lime', 'teal', 'navy', 'maroon', 'olive', 'fuchsia',
-                  'chocolate', 'indigo', 'tomato', 'gold', 'violet', 'coral', 'salmon']
-        return {gpx_file: colors[i % len(colors)] for i, gpx_file in enumerate(sorted(all_gpx_files))}
 
 
 class MapRenderer:
     """Gestionnaire pour la génération et l'affichage des cartes"""
 
-    def __init__(self, processor: GPXProcessor):
-        self.processor = processor
-
-    def calculate_elevation_profile_from_gpx(self, gpx_file_path: str) -> tuple:
-        """Calcule le profil altitude/distance à partir d'un fichier GPX avec gpxpy"""
-        try:
-            with open(gpx_file_path, 'r', encoding='utf-8') as gpx_file:
-                gpx = gpxpy.parse(gpx_file)
-
-            distances = [0.0]  # Distance cumulative en km
-            elevations = []    # Altitudes en m
-
-            # Parcourir toutes les traces (trk)
-            for track in gpx.tracks:
-                for segment in track.segments:
-                    for i, point in enumerate(segment.points):
-                        # Récupérer l'altitude (ele)
-                        elevation = point.elevation if point.elevation is not None else 0.0
-                        elevations.append(elevation)
-
-                        # Calculer la distance cumulative (sauf pour le premier point)
-                        if i > 0:
-                            prev_point = segment.points[i-1]
-                            # Utiliser la méthode distance_2d de gpxpy
-                            distance_km = prev_point.distance_2d(
-                                point) / 1000  # Conversion m -> km
-                            distances.append(distances[-1] + distance_km)
-
-            return distances, elevations
-
-        except Exception as e:
-            print(f"Erreur lors du calcul du profil : {e}")
-            return [], []
-
-    def create_elevation_chart(self, gpx_file_path: str) -> go.Figure:
-        """Crée un graphique altitude/distance à partir d'un fichier GPX"""
-        distances, elevations = self.calculate_elevation_profile_from_gpx(
-            gpx_file_path)
-
-        if not distances or not elevations:
-            # Graphique vide si pas de données
-            fig = go.Figure()
-            fig.add_annotation(
-                text="Aucune donnée d'altitude disponible",
-                xref="paper", yref="paper",
-                x=0.5, y=0.5, showarrow=False,
-                font=dict(size=16)
-            )
-            fig.update_layout(
-                title="Profil altitude/distance",
-                xaxis_title="Distance (km)",
-                yaxis_title="Altitude (m)",
-                height=300
-            )
-            return fig
-
-        # Créer le graphique
-        fig = go.Figure()
-        fig.add_trace(go.Scatter(
-            x=distances,
-            y=elevations,
-            mode='lines',
-            name='Altitude',
-            line=dict(color='blue', width=2),
-            fill='tonexty'
-        ))
-
-        fig.update_layout(
-            title="Profil altitude/distance",
-            xaxis_title="Distance (km)",
-            yaxis_title="Altitude (m)",
-            height=300,
-            margin=dict(l=50, r=50, t=50, b=50),
-            showlegend=False
-        )
-
-        return fig
-
-    def geocode_location(self, location: str) -> Optional[Tuple[float, float]]:
-        """Géocode une adresse ou un nom de lieu en coordonnées"""
-        try:
-            # Utilisation de l'API Nominatim (OpenStreetMap) - gratuite
-            url = "https://nominatim.openstreetmap.org/search"
-            params = {
-                'q': location,
-                'format': 'json',
-                'limit': 1,
-                'addressdetails': 1
-            }
-            headers = {
-                'User-Agent': 'GPX-Visualizer/1.0'
-            }
-
-            response = requests.get(
-                url, params=params, headers=headers, timeout=10)
-            if response.status_code == 200:
-                data = response.json()
-                if data:
-                    lat = float(data[0]['lat'])
-                    lon = float(data[0]['lon'])
-                    return (lat, lon)
-        except Exception as e:
-            print(f"[ERREUR] Géocodage échoué pour '{location}': {e}")
-        return None
-
-    def get_center_point(self) -> Tuple[float, float]:
-        """Détermine le point central de la carte"""
-        all_points = []
-
-        for track in self.processor.tracks:
-            if track.points:
-                all_points.append(
-                    (track.points[0].latitude, track.points[0].longitude))
-
-        for route in self.processor.routes:
-            if route.points:
-                all_points.append(
-                    (route.points[0].latitude, route.points[0].longitude))
-
-        for wpt in self.processor.waypoints:
-            all_points.append((wpt.waypoint.latitude, wpt.waypoint.longitude))
-
-        if all_points:
-            return all_points[0]
-        # Centre par défaut : Clermont-Ferrand, France
-        return (45.7772, 3.0870)
+    FOLDER_COLORS = ['blue', 'green', 'red', 'orange', 'purple',
+                     'darkred', 'cadetblue', 'darkgreen', 'darkblue', 'pink']
+    GPX_COLORS = ['blue', 'green', 'red', 'orange', 'purple',
+                  'darkred', 'crimson', 'darkblue', 'darkgreen',
+                  'cadetblue', 'darkpurple', 'pink', 'darkorange',
+                  'lime', 'teal', 'navy', 'maroon', 'olive', 'fuchsia',
+                  'chocolate', 'indigo', 'tomato', 'gold', 'violet', 'coral', 'salmon']
 
     # Fonds de carte proposés dans le sélecteur de couches (le premier est affiché par défaut)
     BASEMAPS = [
@@ -529,7 +104,19 @@ class MapRenderer:
          "max_zoom": 19},
     ]
 
-    def _create_base_map(self, center, zoom: int) -> folium.Map:
+    def __init__(self, library: GPXLibrary):
+        self.library = library
+
+    def _color_map(self, color_per_gpx: bool) -> Dict[str, str]:
+        """Une couleur par fichier GPX ou par dossier"""
+        items = self.library.tracks + self.library.routes + self.library.waypoints
+        if color_per_gpx:
+            keys, palette = {i.file_path for i in items}, self.GPX_COLORS
+        else:
+            keys, palette = {i.folder_path for i in items}, self.FOLDER_COLORS
+        return {key: palette[i % len(palette)] for i, key in enumerate(sorted(keys))}
+
+    def _create_base_map(self, center: LatLon, zoom: int) -> folium.Map:
         """Crée la carte Folium avec tous les fonds de carte disponibles"""
         m = folium.Map(location=center, zoom_start=zoom, tiles=None)
         for i, basemap in enumerate(self.BASEMAPS):
@@ -544,243 +131,126 @@ class MapRenderer:
             ).add_to(m)
         return m
 
-    def create_map(self, show_tracks: bool = True, show_routes: bool = True, show_wpts: bool = True, search_location: str = None, cluster_waypoints: bool = True, color_per_gpx: bool = False) -> folium.Map:
-        """Crée une carte Folium avec les données GPX"""
-        # Déterminer le centre de la carte
-        if search_location:
-            coords = self.geocode_location(search_location)
-            if coords:
-                center = coords
-                zoom = 8  # Zoom plus large pour une vue d'ensemble
-            else:
-                center = self.get_center_point()
-                zoom = 6  # Vue très large par défaut
+    def create_map(self, show_tracks: bool = True, show_routes: bool = True, show_wpts: bool = True,
+                   center: Optional[LatLon] = None, cluster_waypoints: bool = True,
+                   color_per_gpx: bool = False) -> folium.Map:
+        """Crée une carte Folium avec les données GPX.
+
+        Si center est fourni (lieu recherché), la carte y est centrée avec un zoom plus serré ;
+        sinon elle est centrée sur le premier élément chargé.
+        """
+        if center:
+            zoom = 8
         else:
-            center = self.get_center_point()
-            zoom = 6  # Vue très large par défaut
+            center = self.library.first_point() or DEFAULT_CENTER
+            zoom = 6
 
         m = self._create_base_map(center, zoom)
 
+        colors = self._color_map(color_per_gpx)
+
+        def color_of(item) -> str:
+            return colors.get(item.file_path if color_per_gpx else item.folder_path, 'blue')
+
+        # Les textes issus des fichiers GPX sont échappés avant d'être insérés dans le HTML
+        if show_tracks:
+            for track in self.library.tracks:
+                if not track.geometry:
+                    continue
+                popup_text = (f"<b>Trace:</b> {escape(track.name)}"
+                              f"<br><b>Dossier:</b> {escape(os.path.basename(track.folder_path))}")
+                if track.description:
+                    popup_text += f"<br><i>{escape(track.description)}</i>"
+                folium.PolyLine(track.geometry, color=color_of(track), weight=3,
+                                popup=folium.Popup(popup_text, max_width=300)).add_to(m)
+
+        if show_routes:
+            for route in self.library.routes:
+                if not route.geometry:
+                    continue
+                popup_text = (f"<b>Route:</b> {escape(route.name)}"
+                              f"<br><b>Dossier:</b> {escape(os.path.basename(route.folder_path))}")
+                folium.PolyLine(route.geometry, color=color_of(route), weight=2, dash_array='5',
+                                popup=folium.Popup(popup_text, max_width=300)).add_to(m)
+
         if show_wpts:
             if cluster_waypoints:
-                # Configuration du cluster pour afficher les waypoints individuels plus tôt
-                marker_cluster = MarkerCluster(
-                    # Rayon maximum pour l'agrégation (en pixels)
-                    max_cluster_radius=50,
-                    disable_clustering_at_zoom=10,  # Zoom à partir duquel on n'agrège plus
-                    spiderfy_on_max_zoom=True,  # Séparer les marqueurs au zoom max
-                    show_coverage_on_hover=False,  # Ne pas montrer la zone de couverture
-                    zoom_to_bounds_on_click=True,  # Zoomer sur les bounds du cluster
-                    control=False  # Ne pas lister le cluster dans le sélecteur de couches
+                marker_parent = MarkerCluster(
+                    max_cluster_radius=50,            # Rayon maximum pour l'agrégation (px)
+                    disable_clustering_at_zoom=10,    # Zoom à partir duquel on n'agrège plus
+                    spiderfy_on_max_zoom=True,        # Séparer les marqueurs au zoom max
+                    show_coverage_on_hover=False,
+                    zoom_to_bounds_on_click=True,
+                    control=False                     # Pas listé dans le sélecteur de couches
                 ).add_to(m)
             else:
-                # Pas de clustering - tous les waypoints visibles individuellement
-                marker_cluster = m
+                marker_parent = m
 
-        # Choisir le type de coloration selon l'option
-        if color_per_gpx:
-            color_map = self.processor.get_gpx_colors()
-        else:
-            color_map = self.processor.get_folder_colors()
-
-        # Ajout des tracks
-        if show_tracks:
-            for track in self.processor.tracks:
-                if color_per_gpx:
-                    color = color_map.get(track.file_path, 'blue')
-                else:
-                    color = color_map.get(track.folder_path, 'blue')
-
-                # Simplifier les points pour l'affichage carte (max 500 points)
-                simplified_points = self.processor.simplify_track_points(
-                    track.points, max_points=500)
-                points = [(p.latitude, p.longitude) for p in simplified_points]
-
-                if points:
-                    # Créer un popup avec le nom du fichier GPX et la description
-                    popup_text = f"<b>Trace:</b> {track.name}<br><b>Dossier:</b> {os.path.basename(track.folder_path)}"
-                    if track.description:
-                        popup_text += f"<br><i>{track.description}</i>"
-                    folium.PolyLine(points, color=color, weight=3,
-                                    popup=folium.Popup(popup_text, max_width=300)).add_to(m)
-
-        # Ajout des routes
-        if show_routes:
-            for route in self.processor.routes:
-                if color_per_gpx:
-                    color = color_map.get(route.file_path, 'blue')
-                else:
-                    color = color_map.get(route.folder_path, 'blue')
-
-                # Simplifier les points pour l'affichage carte (max 500 points)
-                simplified_points = self.processor.simplify_track_points(
-                    route.points, max_points=500)
-                points = [(p.latitude, p.longitude) for p in simplified_points]
-
-                if points:
-                    # Créer un popup avec le nom du fichier GPX
-                    popup_text = f"<b>Route:</b> {route.name}<br><b>Dossier:</b> {os.path.basename(route.folder_path)}"
-                    folium.PolyLine(points, color=color, weight=2, dash_array='5',
-                                    popup=folium.Popup(popup_text, max_width=300)).add_to(m)
-
-        # Ajout des waypoints
-        if show_wpts:
-            for wpt in self.processor.waypoints:
-                # Obtenir l'emoji approprié en utilisant l'icône ET le nom
-                emoji = self.processor.get_emoji_for_icon(wpt.icon, wpt.name)
-
-                # Créer le popup avec l'emoji, nom et description
-                popup_text = f"{emoji} <b>{wpt.name}</b>"
+            for wpt in self.library.waypoints:
+                emoji = emoji_for_icon(wpt.icon, wpt.name)
+                popup_text = f"{emoji} <b>{escape(wpt.name)}</b>"
                 if wpt.description:
-                    popup_text += f"<br><i>{wpt.description}</i>"
-
-                # Créer un marqueur personnalisé avec l'emoji
+                    popup_text += f"<br><i>{escape(wpt.description)}</i>"
                 folium.Marker(
                     [wpt.lat, wpt.lon],
-                    # 50% plus large que les traces (300px)
                     popup=folium.Popup(popup_text, max_width=450),
                     icon=folium.DivIcon(
                         html=f'<div style="font-size: 20px; text-align: center;">{emoji}</div>',
                         icon_size=(20, 20),
                         icon_anchor=(10, 10)
                     )
-                ).add_to(marker_cluster)
+                ).add_to(marker_parent)
 
         # Sélecteur de fond de carte (en haut à droite de la carte)
         folium.LayerControl(position='topright', collapsed=True).add_to(m)
 
         return m
 
-    def create_map_with_center(self, show_tracks: bool = True, show_routes: bool = True, show_wpts: bool = True, center_coords: Tuple[float, float] = None, cluster_waypoints: bool = True, color_per_gpx: bool = False) -> folium.Map:
-        """Crée une carte Folium avec un centre spécifique"""
-        # Utiliser les coordonnées fournies comme centre
-        if center_coords:
-            center = center_coords
-            zoom = 8  # Zoom plus large pour une vue d'ensemble
-        else:
-            center = self.get_center_point()
-            zoom = 6  # Vue très large par défaut
 
-        m = self._create_base_map(center, zoom)
+def create_elevation_chart(profile: ElevationProfile) -> go.Figure:
+    """Crée le graphique altitude/distance"""
+    fig = go.Figure()
+    if not profile.has_data:
+        fig.add_annotation(
+            text="Aucune donnée d'altitude disponible",
+            xref="paper", yref="paper",
+            x=0.5, y=0.5, showarrow=False,
+            font=dict(size=16)
+        )
+        fig.update_layout(
+            title="Profil altitude/distance",
+            xaxis_title="Distance (km)",
+            yaxis_title="Altitude (m)",
+            height=300
+        )
+        return fig
 
-        if show_wpts:
-            if cluster_waypoints:
-                # Configuration du cluster pour afficher les waypoints individuels plus tôt
-                marker_cluster = MarkerCluster(
-                    # Rayon maximum pour l'agrégation (en pixels)
-                    max_cluster_radius=50,
-                    disable_clustering_at_zoom=10,  # Zoom à partir duquel on n'agrège plus
-                    spiderfy_on_max_zoom=True,  # Séparer les marqueurs au zoom max
-                    show_coverage_on_hover=False,  # Ne pas montrer la zone de couverture
-                    zoom_to_bounds_on_click=True,  # Zoomer sur les bounds du cluster
-                    control=False  # Ne pas lister le cluster dans le sélecteur de couches
-                ).add_to(m)
-            else:
-                # Pas de clustering - tous les waypoints visibles individuellement
-                marker_cluster = m
+    fig.add_trace(go.Scatter(
+        x=profile.distances_km,
+        y=profile.elevations,
+        mode='lines',
+        name='Altitude',
+        line=dict(color='blue', width=2),
+        fill='tonexty'
+    ))
+    fig.update_layout(
+        title="Profil altitude/distance",
+        xaxis_title="Distance (km)",
+        yaxis_title="Altitude (m)",
+        height=300,
+        margin=dict(l=50, r=50, t=50, b=50),
+        showlegend=False
+    )
+    return fig
 
-        # Choisir le type de coloration selon l'option
-        if color_per_gpx:
-            color_map = self.processor.get_gpx_colors()
-        else:
-            color_map = self.processor.get_folder_colors()
 
-        # Ajout des tracks
-        if show_tracks:
-            for track in self.processor.tracks:
-                if color_per_gpx:
-                    color = color_map.get(track.file_path, 'blue')
-                else:
-                    color = color_map.get(track.folder_path, 'blue')
-
-                # Simplifier les points pour l'affichage carte (max 500 points)
-                simplified_points = self.processor.simplify_track_points(
-                    track.points, max_points=500)
-                points = [(p.latitude, p.longitude) for p in simplified_points]
-
-                if points:
-                    # Créer un popup avec le nom du fichier GPX et la description
-                    popup_text = f"<b>Trace:</b> {track.name}<br><b>Dossier:</b> {os.path.basename(track.folder_path)}"
-                    if track.description:
-                        popup_text += f"<br><i>{track.description}</i>"
-                    folium.PolyLine(points, color=color, weight=3,
-                                    popup=folium.Popup(popup_text, max_width=300)).add_to(m)
-
-        # Ajout des routes
-        if show_routes:
-            for route in self.processor.routes:
-                if color_per_gpx:
-                    color = color_map.get(route.file_path, 'green')
-                else:
-                    color = color_map.get(route.folder_path, 'green')
-
-                points = [(p.latitude, p.longitude) for p in route.points]
-                if points:
-                    folium.PolyLine(points, color=color, weight=2,
-                                    popup=f"<b>Route:</b> {route.name}").add_to(m)
-
-        # Ajout des waypoints
-        if show_wpts:
-            for wpt in self.processor.waypoints:
-                # Obtenir l'emoji pour ce waypoint
-                emoji = self.processor.get_emoji_for_icon(
-                    wpt.icon, wpt.name) if wpt.icon else "📍"
-
-                # Créer le popup avec description si disponible
-                popup_text = f"<b>{wpt.name}</b>"
-                if wpt.description:
-                    popup_text += f"<br><i>{wpt.description}</i>"
-
-                folium.Marker(
-                    [wpt.lat, wpt.lon],
-                    popup=folium.Popup(popup_text, max_width=200),
-                    icon=folium.DivIcon(
-                        html=f'<div style="font-size: 20px;">{emoji}</div>',
-                        icon_size=(20, 20),
-                        icon_anchor=(10, 10)
-                    )
-                ).add_to(marker_cluster)
-
-        # Sélecteur de fond de carte (en haut à droite de la carte)
-        folium.LayerControl(position='topright', collapsed=True).add_to(m)
-
-        return m
-
-    def save_map(self, map_obj: folium.Map, output_path: str) -> None:
-        """Sauvegarde la carte dans un fichier HTML"""
-        map_obj.save(output_path)
-
-    def generate_csv(self, output_path: str, show_tracks: bool = True, show_routes: bool = True, show_wpts: bool = True) -> None:
-        """Génère un fichier CSV avec les données des traces"""
-        with open(output_path, 'w', encoding='utf-8') as csvfile:
-            csvfile.write(
-                'name,type,length_m,elevation_gain,time_start,time_end,lat,lon,keywords\n')
-
-            if show_tracks:
-                for track in self.processor.tracks:
-                    start_lat = track.points[0].latitude if track.points else ''
-                    start_lon = track.points[0].longitude if track.points else ''
-                    keywords_str = ','.join(track.keywords)
-                    csvfile.write(
-                        f'{track.name},track,{track.length:.2f},{track.elevation_gain:.2f},{track.start_time or ""},{track.end_time or ""},{start_lat},{start_lon},{keywords_str}\n')
-
-            if show_routes:
-                for route in self.processor.routes:
-                    start_lat = route.points[0].latitude if route.points else ''
-                    start_lon = route.points[0].longitude if route.points else ''
-                    keywords_str = ','.join(route.keywords)
-                    csvfile.write(
-                        f'{route.name},route,{route.length:.2f},0,,,{start_lat},{start_lon},{keywords_str}\n')
-
-            if show_wpts:
-                for wpt in self.processor.waypoints:
-                    keywords_str = ','.join(wpt.keywords)
-                    csvfile.write(
-                        f'{wpt.name},waypoint,0,0,,,{wpt.waypoint.latitude},{wpt.waypoint.longitude},{keywords_str}\n')
+# ---------------------------------------------------------------------------------------------
+# Persistance locale et arborescence (interface)
+# ---------------------------------------------------------------------------------------------
 
 
 class DataManager:
-    """Gestionnaire pour les données persistantes et le cache"""
+    """Gestionnaire pour les données persistantes"""
 
     def __init__(self):
         self.state_file = os.path.join(
@@ -806,57 +276,16 @@ class DataManager:
             pass
 
 
-class TreeBuilder:
-    """Gestionnaire pour la construction de l'arborescence des dossiers"""
-
-    def __init__(self):
-        pass
-
-    def build_tree(self, root_dir: str) -> Dict:
-        """Construit l'arborescence des dossiers"""
-        tree = {"name": os.path.basename(
-            root_dir), "path": root_dir, "children": []}
-        try:
-            entries = sorted(os.listdir(root_dir))
-        except Exception:
-            return tree
-        for entry in entries:
-            full_path = os.path.join(root_dir, entry)
-            if os.path.isdir(full_path):
-                tree["children"].append(self.build_tree(full_path))
-        return tree
-
-    def count_gpx_files(self, folder_path: str) -> int:
-        """Compte les fichiers GPX dans un dossier"""
-        try:
-            return len([f for f in os.listdir(folder_path) if f.lower().endswith('.gpx')])
-        except Exception:
-            return 0
-
-    def count_gpx_files_recursive(self, folder_path: str) -> int:
-        """Compte récursivement tous les fichiers GPX dans un dossier et ses sous-dossiers"""
-        count = 0
-        try:
-            # Compter les fichiers GPX dans le dossier courant
-            count += self.count_gpx_files(folder_path)
-
-            # Compter récursivement dans les sous-dossiers
-            for item in os.listdir(folder_path):
-                item_path = os.path.join(folder_path, item)
-                if os.path.isdir(item_path):
-                    count += self.count_gpx_files_recursive(item_path)
-        except Exception:
-            pass
-        return count
+class TreeView:
+    """Affichage de l'arborescence (construite par gpx_core.build_tree) avec des cases à cocher"""
 
     def render_tree(self, tree: Dict, selected: List[str], depth: int = 0) -> None:
         """Affiche l'arborescence avec des cases à cocher"""
         if not ST_AVAILABLE:
             return
 
-        count = self.count_gpx_files_recursive(tree["path"])
-        indent = '\u00A0' * (depth * 4)
-        label = f"{indent}{tree['name']} ({count})"
+        indent = ' ' * (depth * 4)
+        label = f"{indent}{tree['name']} ({tree.get('gpx_count', 0)})"
 
         # État initial basé sur la sélection actuelle
         initial = tree["path"] in selected
@@ -881,21 +310,13 @@ class TreeBuilder:
         # Après le rendu des enfants, vérifier si le parent doit être décoché
         # si aucun de ses enfants n'est sélectionné
         if tree.get("children") and tree["path"] in selected:
-            has_selected_children = self._has_any_child_selected(
-                tree, selected)
-            if not has_selected_children:
+            if not self._has_any_child_selected(tree, selected):
                 selected.remove(tree["path"])
 
     def _has_any_child_selected(self, tree: Dict, selected: List[str]) -> bool:
-        """Vérifie si au moins un enfant est sélectionné"""
-        if not tree.get("children"):
-            return False
-
-        for child in tree["children"]:
-            if child["path"] in selected:
-                return True
-            # Vérifier récursivement les petits-enfants
-            if self._has_any_child_selected(child, selected):
+        """Vérifie si au moins un descendant est sélectionné"""
+        for child in tree.get("children", []):
+            if child["path"] in selected or self._has_any_child_selected(child, selected):
                 return True
         return False
 
@@ -923,25 +344,25 @@ class GPXApp:
     """Application principale pour la visualisation GPX"""
 
     def __init__(self):
-        self.processor = GPXProcessor()
-        self.map_renderer = MapRenderer(self.processor)
+        self.library = GPXLibrary()
+        self.map_renderer = MapRenderer(self.library)
         self.data_manager = DataManager()
-        self.tree_builder = TreeBuilder()
+        self.tree_view = TreeView()
 
     def _check_authentication_state(self) -> None:
         """Vérifie l'état d'authentification sans afficher le formulaire"""
         if not ST_AVAILABLE or not AUTH_AVAILABLE:
             return
-        
+
         default_root_folder = os.environ.get("GPX_ROOT_FOLDER")
         is_hosted_mode = default_root_folder is not None and os.path.isdir(default_root_folder)
-        
+
         if not is_hosted_mode:
             return
-        
+
         if st.session_state.get("authenticated", False):
             return
-        
+
         if 'authentication_status' in st.session_state and st.session_state["authentication_status"]:
             st.session_state["authenticated"] = True
             if 'name' in st.session_state:
@@ -958,36 +379,36 @@ class GPXApp:
         """Affiche le formulaire de login dans la sidebar"""
         default_root_folder = os.environ.get("GPX_ROOT_FOLDER")
         is_hosted_mode = default_root_folder is not None and os.path.isdir(default_root_folder)
-        
+
         if not is_hosted_mode or not AUTH_AVAILABLE:
             return
-        
+
         if st.session_state.get("authenticated", False):
             return
-        
+
         config_file = os.environ.get("GPX_AUTH_CONFIG", "config.yaml")
-        
+
         if not os.path.exists(config_file):
             return
-        
+
         # Utiliser un expander pour le login (volet déroulant)
         # Le formulaire sera créé dans l'expander
         try:
             with open(config_file, 'r') as file:
                 config = yaml.load(file, Loader=yaml.SafeLoader)
-            
+
             authenticator = stauth.Authenticate(
                 config['credentials'],
                 config['cookie']['name'],
                 config['cookie']['key'],
                 config['cookie']['expiry_days']
             )
-            
+
             # Créer l'expander et mettre le login dedans
             with st.expander("🔐 Connexion", expanded=False):
                 # Utiliser location='main' pour que le formulaire s'affiche dans l'expander
                 authenticator.login(location='main')
-                
+
                 if 'authentication_status' in st.session_state:
                     if st.session_state["authentication_status"]:
                         st.session_state["authenticated"] = True
@@ -1010,66 +431,78 @@ class GPXApp:
     def run_cli(self, folders: List[str], map_out: str, csv_out: str,
                 show_tracks: bool, show_routes: bool, show_wpts: bool) -> int:
         """Exécute l'application en mode CLI"""
-        self.processor.process_folders(folders)
+        self.library.load_folders(folders)
 
-        if not self.processor.tracks and not self.processor.routes and not self.processor.waypoints:
+        if self.library.is_empty():
             print("[WARN] Aucun fichier GPX trouvé.")
             return 1
 
         # Génération de la carte
         map_obj = self.map_renderer.create_map(
             show_tracks, show_routes, show_wpts, color_per_gpx=False)
-        self.map_renderer.save_map(map_obj, map_out)
+        map_obj.save(map_out)
 
         # Génération du CSV
-        self.map_renderer.generate_csv(
-            csv_out, show_tracks, show_routes, show_wpts)
+        write_csv(csv_out, self.library, show_tracks, show_routes, show_wpts)
 
         print(f"[INFO] Carte enregistrée dans {map_out}")
         print(f"[INFO] Récapitulatif CSV enregistré dans {csv_out}")
         return 0
 
-    @st.fragment
+    @staticmethod
+    def _index_root() -> Optional[str]:
+        """Dossier racine indexé : celui du mode hébergé, sinon l'arborescence chargée"""
+        hosted_root = os.environ.get("GPX_ROOT_FOLDER")
+        if hosted_root and os.path.isdir(hosted_root):
+            return hosted_root
+        return st.session_state.get("tree_root")
+
+    def _load_selected_folders(self, folders: List[str]) -> None:
+        """Charge les GPX des dossiers sélectionnés avec une barre de progression.
+
+        L'index est d'abord mis à jour (seuls les fichiers nouveaux ou modifiés sont relus),
+        puis la carte est chargée depuis l'index. En cas de problème avec l'index, les
+        fichiers sont lus directement.
+        """
+        progress_bar = st.progress(0)
+        status_text = st.empty()
+
+        def on_progress(i: int, total: int, file_path: str) -> None:
+            status_text.text(f"Lecture de {os.path.basename(file_path)} ({i + 1}/{total})...")
+            progress_bar.progress(i / total if total else 1.0)
+
+        root = self._index_root()
+        try:
+            if not root:
+                raise ValueError("aucun dossier racine")
+            with GPXIndex(root) as index:
+                report = index.refresh(progress=on_progress)
+                index.load_library(self.library, index.search(folders=folders))
+            if report.errors:
+                st.warning(f"{len(report.errors)} fichier(s) illisible(s) ignoré(s) : "
+                           + ", ".join(os.path.basename(p) for p, _ in report.errors[:5]))
+        except Exception as e:
+            logging.getLogger(__name__).exception("Index indisponible")
+            st.warning(f"Index indisponible ({e}) : lecture directe des fichiers.")
+            self.library.load_folders(folders, progress=on_progress)
+        progress_bar.empty()
+        status_text.empty()
+
+    @_fragment
     def _render_map_fragment(self):
         """Fragment pour l'affichage de la carte (évite les rechargements automatiques)"""
         try:
-            # Récupérer les options depuis session_state
-            show_tracks = st.session_state.get("show_tracks", True)
-            show_routes = st.session_state.get("show_routes", True)
-            show_wpts = st.session_state.get("show_wpts", True)
-            cluster_waypoints = st.session_state.get("cluster_waypoints", True)
-            color_per_gpx = st.session_state.get("color_per_gpx", False)
+            # Le lieu recherché (s'il y en a un) sert de centre ; sinon centrage sur les traces
+            map_obj = self.map_renderer.create_map(
+                st.session_state.get("show_tracks", True),
+                st.session_state.get("show_routes", True),
+                st.session_state.get("show_wpts", True),
+                center=st.session_state.get("search_center"),
+                cluster_waypoints=st.session_state.get("cluster_waypoints", True),
+                color_per_gpx=st.session_state.get("color_per_gpx", False))
+            st.session_state["center_on_tracks"] = False
 
-            # Vérifier s'il y a un centre de recherche
-            search_center = st.session_state.get("search_center")
-            center_on_tracks = st.session_state.get("center_on_tracks", False)
-
-            if search_center:
-                # Créer la carte centrée sur le lieu recherché
-                map_obj = self.map_renderer.create_map_with_center(
-                    show_tracks, show_routes, show_wpts, search_center,
-                    cluster_waypoints=cluster_waypoints, color_per_gpx=color_per_gpx)
-                # Ne pas nettoyer le centre de recherche immédiatement
-                # Il sera nettoyé après l'affichage
-            elif center_on_tracks:
-                # Créer la carte centrée automatiquement sur les traces
-                map_obj = self.map_renderer.create_map(
-                    show_tracks, show_routes, show_wpts,
-                    cluster_waypoints=cluster_waypoints, color_per_gpx=color_per_gpx)
-                # Nettoyer le flag après utilisation
-                st.session_state["center_on_tracks"] = False
-            else:
-                # Créer la carte avec le centre par défaut
-                map_obj = self.map_renderer.create_map(
-                    show_tracks, show_routes, show_wpts,
-                    cluster_waypoints=cluster_waypoints, color_per_gpx=color_per_gpx)
-
-            # Afficher avec st_folium
             st_folium(map_obj, width=1080, height=720)
-
-            # Nettoyer le centre de recherche après affichage
-            # if search_center:
-            #     st.session_state["search_center"] = None
         except Exception as e:
             st.error(f"Impossible d'afficher la carte : {e}")
 
@@ -1080,7 +513,7 @@ class GPXApp:
             return
 
         st.set_page_config(page_title="GEOCOUCOU", layout="wide")
-        
+
         # Vérifier l'état d'authentification (sans afficher le login)
         self._check_authentication_state()
 
@@ -1099,10 +532,6 @@ class GPXApp:
         /* Réduire l'espace après la carte */
         div[data-testid="stVerticalBlock"] > div:has(.st_folium) {
             margin-bottom: 0 !important;
-        }
-        /* Réduire l'espace avant le profil d'altitude */
-        div:has(h3:contains("📈 Profil d'altitude")) {
-            margin-top: 0.5rem !important;
         }
         </style>
         """, unsafe_allow_html=True)
@@ -1135,7 +564,7 @@ class GPXApp:
             # Déterminer le mode (local ou hébergé)
             default_root_folder = os.environ.get("GPX_ROOT_FOLDER")
             is_hosted_mode = default_root_folder is not None and os.path.isdir(default_root_folder)
-            
+
             # Afficher les informations utilisateur et déconnexion en mode hébergé
             if is_hosted_mode and st.session_state.get("authenticated"):
                 user_name = st.session_state.get('name', st.session_state.get('username', 'Utilisateur'))
@@ -1166,7 +595,7 @@ class GPXApp:
             elif is_hosted_mode and not st.session_state.get("authenticated", False):
                 # Afficher le formulaire de login dans la sidebar si non authentifié
                 self._render_login_in_sidebar()
-            
+
             st.header("Contenu")
 
             # Configuration du dossier
@@ -1182,10 +611,9 @@ class GPXApp:
                         root_folder = public_folder
                     else:
                         root_folder = default_root_folder
-                
+
                 if "tree" not in st.session_state or st.session_state.get("tree_root") != root_folder:
-                    tree = self.tree_builder.build_tree(root_folder)
-                    st.session_state["tree"] = tree
+                    st.session_state["tree"] = build_tree(root_folder)
                     st.session_state["tree_root"] = root_folder
                     st.session_state["selected"] = []
                     if is_authenticated:
@@ -1202,8 +630,8 @@ class GPXApp:
                         st.error(f"Dossier introuvable : {root_folder}")
                     else:
                         self.data_manager.save_last_folder(root_folder)
-                        tree = self.tree_builder.build_tree(root_folder)
-                        st.session_state["tree"] = tree
+                        st.session_state["tree"] = build_tree(root_folder)
+                        st.session_state["tree_root"] = root_folder
                         st.session_state["selected"] = []
                         st.success("Arborescence chargée !")
 
@@ -1212,7 +640,7 @@ class GPXApp:
                 st.subheader("Arborescence")
                 # Utiliser la sélection actuelle pour l'affichage
                 current_selected = st.session_state.get("selected", [])
-                self.tree_builder.render_tree(
+                self.tree_view.render_tree(
                     st.session_state["tree"], current_selected)
 
             # Formulaire pour contrôler l'affichage
@@ -1251,21 +679,20 @@ class GPXApp:
                         st.session_state["show_routes"] = show_routes
                         st.session_state["show_wpts"] = show_wpts
 
-                        # Nettoyer et traiter les données
-                        self.processor.process_folders(
-                            st.session_state["selected"])
+                        # Lire les fichiers GPX des dossiers sélectionnés
+                        self._load_selected_folders(st.session_state["selected"])
 
                         # Sauvegarder les données dans session_state pour le bandeau
-                        st.session_state["tracks_data"] = self.processor.tracks
-                        st.session_state["routes_data"] = self.processor.routes
-                        st.session_state["waypoints_data"] = self.processor.waypoints
+                        st.session_state["tracks_data"] = self.library.tracks
+                        st.session_state["routes_data"] = self.library.routes
+                        st.session_state["waypoints_data"] = self.library.waypoints
 
                         # Marquer qu'il faut centrer sur les traces
                         st.session_state["center_on_tracks"] = True
 
                         # Génération du CSV
-                        self.map_renderer.generate_csv(
-                            "gpx_library_summary.csv", show_tracks, show_routes, show_wpts)
+                        write_csv("gpx_library_summary.csv", self.library,
+                                  show_tracks, show_routes, show_wpts)
 
                         st.success("Carte et tableau générés !")
                         st.session_state["show_map"] = True
@@ -1274,14 +701,14 @@ class GPXApp:
         if st.session_state.get("show_map", False):
             # Restaurer les données GPX depuis session_state AVANT toute autre opération
             if "tracks_data" in st.session_state:
-                self.processor.tracks = st.session_state["tracks_data"]
+                self.library.tracks = st.session_state["tracks_data"]
             if "routes_data" in st.session_state:
-                self.processor.routes = st.session_state["routes_data"]
+                self.library.routes = st.session_state["routes_data"]
             if "waypoints_data" in st.session_state:
-                self.processor.waypoints = st.session_state["waypoints_data"]
+                self.library.waypoints = st.session_state["waypoints_data"]
 
             # Vérifier qu'il y a des données à afficher
-            if not self.processor.tracks and not self.processor.routes and not self.processor.waypoints:
+            if self.library.is_empty():
                 st.warning(
                     "Aucune donnée GPX à afficher. Veuillez d'abord charger l'arborescence et cliquer sur 'Afficher la carte'.")
                 return
@@ -1290,7 +717,7 @@ class GPXApp:
             col1, col2 = st.columns([4, 1])
 
             with col1:
-                search_location = st.text_input("",
+                search_location = st.text_input("Rechercher un lieu",
                                                 placeholder="Rechercher un lieu...",
                                                 key="search_input",
                                                 label_visibility="collapsed")
@@ -1299,8 +726,7 @@ class GPXApp:
                 if st.button("🔍", type="secondary", help="Rechercher et centrer sur ce lieu"):
                     if search_location:
                         # Géocoder le lieu pour obtenir les coordonnées
-                        coords = self.map_renderer.geocode_location(
-                            search_location)
+                        coords = geocode(search_location)
                         if coords:
                             # Stocker les coordonnées pour centrer la carte
                             st.session_state["search_center"] = coords
@@ -1327,7 +753,7 @@ class GPXApp:
             }
             </style>
             """, unsafe_allow_html=True)
-            
+
             # Fragment pour la carte (évite les rechargements automatiques)
             self._render_map_fragment()
 
@@ -1335,26 +761,26 @@ class GPXApp:
             st.markdown("---")
             st.markdown("### 📈 Profil d'altitude")
 
+            # Les traces sont identifiées par leur chemin complet : deux fichiers de même
+            # nom dans des dossiers différents restent distincts
+            track_files = self.library.track_files()
+
+            def track_label(file_path: str) -> str:
+                if not file_path:
+                    return "Sélectionner une trace GPX..."
+                return f"{os.path.basename(os.path.dirname(file_path))}/{os.path.basename(file_path)}"
+
             # Interface de sélection du GPX
             col1, col2 = st.columns([4, 1])
 
             with col1:
-                # Dropdown avec la liste des traces chargées
-                tracks_data = st.session_state.get("tracks_data", [])
-                if tracks_data:
-                    # Regrouper par nom de fichier pour éviter les doublons
-                    unique_tracks = {}
-                    for track in tracks_data:
-                        if track.name not in unique_tracks:
-                            unique_tracks[track.name] = track
-
-                    track_names = list(unique_tracks.keys())
+                if track_files:
                     selected_track = st.selectbox(
-                        "",
-                        options=[""] + track_names,
+                        "Trace GPX",
+                        options=[""] + track_files,
+                        format_func=track_label,
                         help="Choisissez une trace dans la liste des GPX chargés",
                         label_visibility="collapsed",
-                        placeholder="Sélectionner une trace GPX..."
                     )
                     st.session_state["selected_track_for_profile"] = selected_track
                 else:
@@ -1365,88 +791,49 @@ class GPXApp:
             with col2:
                 # Bouton pour charger le profil
                 if st.button("🔄 Charger le profil", type="secondary", disabled=not selected_track, use_container_width=True):
-                    if selected_track:
-                        st.session_state["load_profile"] = True
-                        st.session_state["profile_track_name"] = selected_track
-                
+                    st.session_state["load_profile"] = True
+                    st.session_state["profile_track_path"] = selected_track
+
                 # Bouton pour télécharger la trace
-                if selected_track:
-                    tracks_data = st.session_state.get("tracks_data", [])
-                    # Trouver la trace correspondante
-                    track_to_download = None
-                    for track in tracks_data:
-                        if track.name == selected_track:
-                            track_to_download = track
-                            break
-                    
-                    if track_to_download and os.path.exists(track_to_download.file_path):
-                        with open(track_to_download.file_path, 'rb') as f:
-                            gpx_data = f.read()
-                        st.download_button(
-                            label="⬇️ Télécharger",
-                            data=gpx_data,
-                            file_name=os.path.basename(track_to_download.file_path),
-                            mime="application/gpx+xml",
-                            type="secondary",
-                            use_container_width=True
-                        )
-                    else:
-                        st.button("⬇️ Télécharger", disabled=True, use_container_width=True)
+                if selected_track and os.path.exists(selected_track):
+                    with open(selected_track, 'rb') as f:
+                        gpx_data = f.read()
+                    st.download_button(
+                        label="⬇️ Télécharger",
+                        data=gpx_data,
+                        file_name=os.path.basename(selected_track),
+                        mime="application/gpx+xml",
+                        type="secondary",
+                        use_container_width=True
+                    )
                 else:
                     st.button("⬇️ Télécharger", disabled=True, use_container_width=True)
 
             # Afficher le profil seulement si demandé
-            if st.session_state.get("load_profile", False) and st.session_state.get("profile_track_name"):
-                track_name = st.session_state["profile_track_name"]
-                st.markdown(f"*Trace : {track_name}*")
+            track_path = st.session_state.get("profile_track_path")
+            if st.session_state.get("load_profile", False) and track_path:
+                st.markdown(f"*Trace : {track_label(track_path)}*")
 
-                # Utiliser les données sauvegardées
-                tracks_data = st.session_state.get("tracks_data", [])
-
-                # Regrouper par nom de fichier (même logique que le dropdown)
-                unique_tracks = {}
-                for track in tracks_data:
-                    if track.name not in unique_tracks:
-                        unique_tracks[track.name] = track
-
-                # Trouver le fichier GPX correspondant à la trace sélectionnée
-                selected_track_obj = unique_tracks.get(track_name)
-
-                if selected_track_obj:
-                    # Utiliser le fichier GPX de la trace sélectionnée
-                    gpx_file_path = selected_track_obj.file_path
-
+                if track_path in track_files:
                     try:
-                        # Créer et afficher le graphique
-                        chart = self.map_renderer.create_elevation_chart(
-                            gpx_file_path)
-                        st.plotly_chart(chart, use_container_width=True)
+                        # Une seule lecture du fichier pour le graphique et les statistiques
+                        profile = compute_elevation_profile(track_path)
+                        st.plotly_chart(create_elevation_chart(profile), use_container_width=True)
 
-                        # Afficher quelques statistiques
-                        distances, elevations = self.map_renderer.calculate_elevation_profile_from_gpx(
-                            gpx_file_path)
-                        if distances and elevations:
-                            max_elevation = max(elevations)
-                            min_elevation = min(elevations)
-                            total_distance = distances[-1] if distances else 0
-
-                            # Calculer le dénivelé positif cumulé
-                            elevation_gain = sum(
-                                max(0, elevations[i] - elevations[i-1]) for i in range(1, len(elevations)))
-
+                        if profile.has_data:
                             col1, col2, col3, col4 = st.columns(4)
                             with col1:
                                 st.metric("Distance totale",
-                                          f"{total_distance:.1f} km")
+                                          f"{profile.total_distance_km:.1f} km")
                             with col2:
                                 st.metric("Altitude max",
-                                          f"{max_elevation:.0f} m")
+                                          f"{profile.max_elevation:.0f} m")
                             with col3:
                                 st.metric("Altitude min",
-                                          f"{min_elevation:.0f} m")
+                                          f"{profile.min_elevation:.0f} m")
                             with col4:
                                 st.metric("Dénivelé positif",
-                                          f"{elevation_gain:.0f} m")
+                                          f"{profile.elevation_gain:.0f} m")
 
                     except Exception as e:
                         st.error(

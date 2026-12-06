@@ -2,3 +2,4 @@ venv*
 *.csv
 *.html
 config*
+__pycache__/
