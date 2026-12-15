@@ -46,7 +46,8 @@ Clé de session : `python generate_cookie_key.py`, à mettre dans `cookie.key` d
   des dossiers et modifier les étiquettes. Il voit Public, son dossier et les dossiers partagés
   avec lui, et peut publier une copie anonymisée de ses traces dans Public (il ne peut remplacer
   ou étiqueter que ses propres publications).
-- **Administratrice** : voit et modifie tout ; page « Comptes » pour créer un compte (mot de
+- **Administratrice** : voit et modifie tout, sauf les dossiers personnels des autres comptes
+  (elle ne les voit que s'ils sont partagés avec elle) ; page « Comptes » pour créer un compte (mot de
   passe provisoire généré, à changer à la première connexion), régénérer un mot de passe,
   désactiver ou supprimer un compte (son dossier et ses traces sont conservés).
 - **Partage de dossier** (page « Mon compte ») : un de ses dossiers, avec un autre compte, en

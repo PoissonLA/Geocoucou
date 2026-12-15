@@ -346,7 +346,8 @@ class AdminAccountsTest(WebTestCase):
         html = resp.get_data(as_text=True)
         password = self.created_password(html)
         self.assertTrue(os.path.isdir(self.path("Privé/Lucie")))
-        self.assertIn('value="Privé/Lucie"', self.client.get("/partials/tree").get_data(as_text=True))
+        # Dossier personnel d'un autre compte : masqué, même pour l'administratrice
+        self.assertNotIn('value="Privé/Lucie"', self.client.get("/partials/tree").get_data(as_text=True))
 
         lucie = self.app.test_client()
         lucie.get("/partials/tree")
@@ -407,9 +408,48 @@ class AdminAccountsTest(WebTestCase):
         with AccountStore(self.accounts_db) as store:
             self.assertFalse(store.get("LAP").disabled)
 
-    def test_admin_sees_everything(self):
-        self.assertEqual(len(self.results()), 7)
+    def test_admin_sees_everything_but_other_accounts_folders(self):
+        self.write("Privé/LA/perso.gpx", FLAT)
+        self.write("Privé/ancien/orphelin.gpx", FLAT)  # Dossier sans compte
+        self.library.refresh()
+        self.library.invalidate_tree()
+        names = set(self.results())
+        self.assertEqual(len(names), 6)  # 9 fichiers, moins ceux de marie (2) et de paul (1)
+        self.assertFalse(names & {"sortie.gpx", "plage.gpx", "secret.gpx"})
         self.assertIn('id="status"', self.client.get("/").get_data(as_text=True))
+        tree = self.client.get("/partials/tree").get_data(as_text=True)
+        for hidden in ("marie", "paul", "Vacances"):
+            self.assertNotIn(hidden, tree)
+        for shown in ("Montagne", "LA", "ancien"):
+            self.assertIn(shown, tree)
+        node = next(n for n in self.library.tree(self.access_of("LAP")).walk() if n.rel == "Privé")
+        self.assertEqual(node.count, 2)  # Sans les traces des dossiers masqués
+        # Ni accès direct, ni géométries, ni écriture
+        secret = self.file_id("Privé/paul/secret.gpx")
+        self.assertEqual(self.client.get(f"/partials/files/{secret}").status_code, 404)
+        self.assertEqual(self.client.get(f"/api/geometry?ids={secret}").get_json(), {})
+        access = self.access_of("LAP")
+        self.assertFalse(access.can_write("Privé/marie"))
+        self.assertFalse(access.owns("Privé/marie/sortie.gpx"))
+        self.assertTrue(access.can_write("Privé/ancien") and access.owns("Privé/LA/perso.gpx"))
+
+    def test_admin_sees_folders_shared_with_her(self):
+        with AccountStore(self.accounts_db) as store:
+            store.share("Privé/marie/Vacances", store.get("marie").id, "LAP", can_write=False)
+        self.assertEqual(len(self.results()), 5)
+        self.assertIn("plage.gpx", self.results())
+        self.assertNotIn("sortie.gpx", self.results())
+        tree = self.client.get("/partials/tree").get_data(as_text=True)
+        self.assertIn("Vacances", tree)
+        access = self.access_of("LAP")
+        self.assertTrue(access.can_read_folder("Privé/marie/Vacances"))
+        self.assertFalse(access.can_read_folder("Privé/marie"))
+        self.assertFalse(access.can_write("Privé/marie/Vacances"))
+
+    def access_of(self, username):
+        from web.access import build_access
+        with AccountStore(self.accounts_db) as store:
+            return build_access(store, store.get(username), [])
 
 
 if __name__ == "__main__":

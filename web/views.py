@@ -124,7 +124,6 @@ def search_arguments(args) -> Dict:
     """Critères de recherche lus dans la requête (formulaire de filtres)"""
     tags = [t.strip() for t in args.getlist("tag") if t.strip()][:50]
     folders = [f for f in (clean_folder(x) for x in args.getlist("folder")) if f is not None]
-    within, also_paths = g.access.scope()
     kwargs = {
         "text": (args.get("q") or "").strip()[:200] or None,
         "min_km": _float(args.get("min_km")), "max_km": _float(args.get("max_km")),
@@ -133,7 +132,7 @@ def search_arguments(args) -> Dict:
         "date_from": args.get("date_from") if DATE_RE.match(args.get("date_from") or "") else None,
         "date_to": args.get("date_to") if DATE_RE.match(args.get("date_to") or "") else None,
         "order": args.get("order") if args.get("order") in ORDERS else "date",
-        "within": within, "also_paths": also_paths,
+        **g.access.scope(),
     }
     if args.get("tag_mode") == "any":
         kwargs["tags_any"] = tags
@@ -207,9 +206,8 @@ def format_ago(timestamp: Optional[float]) -> str:
 @bp.route("/")
 def index():
     library = get_library()
-    within, also_paths = g.access.scope()
     with library.open_index() as idx:
-        tags = idx.all_tags(within=within, also_paths=also_paths)
+        tags = idx.all_tags(**g.access.scope())
         initial = {}
         focus = session.pop("focus", None)  # Arrivée par un lien secret
         if focus and focus.get("kind") == "folder":
@@ -287,9 +285,8 @@ def tree():
 
 @bp.route("/partials/tags")
 def tags():
-    within, also_paths = g.access.scope()
     with get_library().open_index() as idx:
-        all_tags = idx.all_tags(within=within, also_paths=also_paths)
+        all_tags = idx.all_tags(**g.access.scope())
     return render_template("partials/tags.html", tags=all_tags,
                            selected=set(request.args.getlist("tag")))
 
@@ -340,7 +337,8 @@ def status():
 @admin_only
 def errors():
     with get_library().open_index() as idx:
-        return render_template("partials/errors.html", errors=idx.errors())
+        return render_template("partials/errors.html",
+                               errors=[e for e in idx.errors() if g.access.can_read_file(e[0])])
 
 
 # ---------------------------------------------------------------------------------------------
@@ -357,8 +355,7 @@ def geometry():
     if len(ids) > MAX_GEOMETRY_IDS:
         abort(400, description=f"{MAX_GEOMETRY_IDS} fichiers au plus par requête")
     with get_library().open_index() as idx:
-        within, also_paths = g.access.scope()
-        data = idx.geometries(ids, within=within, also_paths=also_paths)
+        data = idx.geometries(ids, **g.access.scope())
     for item in data.values():
         for wpt in item["waypoints"]:
             wpt["emoji"] = emoji_for_icon(wpt["icon"], wpt["name"] or "")

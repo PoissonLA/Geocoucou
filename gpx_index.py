@@ -216,25 +216,47 @@ ORDERS = {
 
 
 def scope_sql(within: Optional[Sequence[str]], also_paths: Sequence[str] = (),
-              alias: str = "f") -> Tuple[str, list]:
+              alias: str = "f", excluding: Sequence[str] = ()) -> Tuple[str, list]:
     """Condition SQL limitant les fichiers à une portée : ceux situés dans l'un des dossiers
     `within` (sous-dossiers compris, '' = toute la racine) ou dont le chemin est dans `also_paths`.
-    within=None : aucune limite. Renvoie ("", []) s'il n'y a pas de limite."""
-    if within is None:
+    within=None : aucune limite. Les dossiers `excluding` (sous-dossiers compris) sont retirés de
+    la portée, sauf les dossiers de `within` qui s'y trouvent (la règle la plus précise l'emporte)
+    et les fichiers de `also_paths`. Renvoie ("", []) s'il n'y a pas de limite."""
+    def inside(prefix: str) -> Tuple[str, list]:
+        return (f"({alias}.folder = ? OR substr({alias}.folder, 1, ?) = ?)",
+                [prefix, len(prefix) + 1, prefix + "/"])
+
+    allowed = None if within is None else sorted(set(within))
+    excluded = sorted({e for e in excluding if e})
+    unlimited = allowed is None or "" in allowed
+    if unlimited and not excluded:
         return "", []
     parts, params = [], []
-    for prefix in sorted(set(within)):
-        if prefix == "":
-            return "", []
-        parts.append(f"({alias}.folder = ? OR substr({alias}.folder, 1, ?) = ?)")
-        params.extend([prefix, len(prefix) + 1, prefix + "/"])
+    if unlimited:
+        parts.append("1")
+    else:
+        for prefix in allowed:
+            sql, values = inside(prefix)
+            parts.append(sql)
+            params.extend(values)
+    folders = "(" + " OR ".join(parts) + ")" if parts else "0"
+    for prefix in excluded:
+        sql, values = inside(prefix)
+        params.extend(values)
+        exceptions = [w for w in (allowed or []) if w == prefix or w.startswith(prefix + "/")]
+        if exceptions:
+            kept = [inside(w) for w in exceptions]
+            sql = f"({sql} AND NOT (" + " OR ".join(k[0] for k in kept) + "))"
+            for k in kept:
+                params.extend(k[1])
+        folders += f" AND NOT {sql}"
     paths = sorted(set(also_paths))
     if paths:
-        parts.append(f"{alias}.path IN (%s)" % ", ".join("?" * len(paths)))
         params.extend(paths)
-    if not parts:
+        return f"(({folders}) OR {alias}.path IN (%s))" % ", ".join("?" * len(paths)), params
+    if folders == "0":
         return "0", []  # Portée vide : aucun fichier
-    return "(" + " OR ".join(parts) + ")", params
+    return f"({folders})", params
 
 
 class GPXIndex:
@@ -460,6 +482,7 @@ class GPXIndex:
                public_only: bool = False,
                within: Optional[Sequence[str]] = None,
                also_paths: Sequence[str] = (),
+               excluding: Sequence[str] = (),
                with_tracks: Optional[bool] = None,
                include_errors: bool = False,
                order: str = "date",
@@ -473,7 +496,7 @@ class GPXIndex:
         min_elevation / max_elevation : altitude maximale atteinte par la trace.
         date_from / date_to : « AAAA-MM-JJ » inclus, sur la date de début.
         bbox : (min_lat, min_lon, max_lat, max_lon), fichiers dont l'emprise la recoupe.
-        within / also_paths : portée autorisée (voir scope_sql), pour les droits d'accès.
+        within / also_paths / excluding : portée autorisée (voir scope_sql), pour les droits d'accès.
         """
         where: List[str] = []
         params: List = []
@@ -525,7 +548,7 @@ class GPXIndex:
             params.extend([min_lat, max_lat, min_lon, max_lon])
         if public_only:
             where.append("f.is_public = 1")
-        scope, scope_params = scope_sql(within, also_paths)
+        scope, scope_params = scope_sql(within, also_paths, excluding=excluding)
         if scope:
             where.append(scope)
             params.extend(scope_params)
@@ -563,10 +586,10 @@ class GPXIndex:
         return self._record(row) if row else None
 
     def all_tags(self, public_only: bool = False, within: Optional[Sequence[str]] = None,
-                 also_paths: Sequence[str] = ()) -> List[Tuple[str, int]]:
+                 also_paths: Sequence[str] = (), excluding: Sequence[str] = ()) -> List[Tuple[str, int]]:
         """Étiquettes utilisées et nombre de fichiers, des plus fréquentes aux plus rares
         (public_only : seulement celles des fichiers publics ; within/also_paths : portée)"""
-        scope, params = scope_sql(within, also_paths)
+        scope, params = scope_sql(within, also_paths, excluding=excluding)
         rows = self.conn.execute(
             "SELECT MIN(t.tag) AS tag, COUNT(*) AS n FROM tags t JOIN files f ON f.id = t.file_id "
             "WHERE f.error IS NULL" + (" AND f.is_public = 1" if public_only else "") +
@@ -576,14 +599,15 @@ class GPXIndex:
 
     def geometries(self, ids: Iterable[int], public_only: bool = False,
                    within: Optional[Sequence[str]] = None,
-                   also_paths: Sequence[str] = ()) -> Dict[int, Dict[str, list]]:
+                   also_paths: Sequence[str] = (),
+                   excluding: Sequence[str] = ()) -> Dict[int, Dict[str, list]]:
         """Géométries simplifiées des fichiers donnés, lues dans l'index (sans relire les GPX) :
         id → {"tracks": [...], "routes": [...], "waypoints": [...]}.
         Chaque trace/route : {"geometry": [[lat, lon], …], "length_m", "elevation_gain_m"} ;
         chaque waypoint : {"name", "lat", "lon", "icon", "description"}.
         Les id inconnus, ou hors de la portée demandée (public_only, within/also_paths), sont
         absents du résultat."""
-        scope, scope_params = scope_sql(within, also_paths, alias="files")
+        scope, scope_params = scope_sql(within, also_paths, alias="files", excluding=excluding)
         ids = sorted({int(i) for i in ids})
         result: Dict[int, Dict[str, list]] = {}
         for chunk_start in range(0, len(ids), 500):  # Limite du nombre de paramètres SQLite

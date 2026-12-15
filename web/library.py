@@ -160,16 +160,18 @@ class Library:
         """Arborescence visible avec ces droits : les dossiers lisibles, et leurs parents comme
         simples conteneurs (sans leurs autres sous-dossiers) ; None si rien n'est visible"""
 
-        def filtered(node: FolderNode, inherited: bool) -> Optional[FolderNode]:
-            readable = inherited or access.can_read_folder(node.rel)
-            children = [c for c in (filtered(c, readable) for c in node.children) if c]
+        def filtered(node: FolderNode) -> Optional[FolderNode]:
+            readable = access.can_read_folder(node.rel)
+            children = [c for c in (filtered(c) for c in node.children) if c]
             if not readable and not children:
                 return None
+            # Fichiers du dossier lui-même s'il est lisible, plus ceux des sous-dossiers visibles
+            own = node.count - sum(c.count for c in node.children) if readable else 0
             return FolderNode(name=node.name, rel=node.rel,
-                              count=node.count if readable else sum(c.count for c in children),
+                              count=own + sum(c.count for c in children),
                               children=children, readable=readable, writable=access.can_write(node.rel))
 
-        return filtered(self.full_tree(), False)
+        return filtered(self.full_tree())
 
     def folders(self, access, writable: bool = False) -> List[str]:
         """Dossiers lisibles (ou modifiables) avec ces droits"""

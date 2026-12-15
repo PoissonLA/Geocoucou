@@ -179,7 +179,7 @@ class LoginTest(WebTestCase):
     def test_login_and_logout(self):
         resp = self.login()
         self.assertEqual(resp.status_code, 302)
-        self.assertEqual(set(self.results()), {"points.gpx", "balade.gpx", "col.gpx", "plat.gpx", "sortie.gpx", "plage.gpx", "secret.gpx"})
+        self.assertEqual(set(self.results()), {"points.gpx", "balade.gpx", "col.gpx", "plat.gpx"})
         self.assertIn("Lap", self.client.get("/").get_data(as_text=True))
         self.post("/logout")
         self.assertEqual(set(self.results()), {"points.gpx", "balade.gpx"})
@@ -209,7 +209,7 @@ class FiltersTest(WebTestCase):
         self.assertEqual(set(self.results("?tag=randonnee")), {"col.gpx", "balade.gpx"})
         self.assertEqual(set(self.results("?tag=Randonnée&tag=Alpes")), {"col.gpx"})
         self.assertEqual(set(self.results("?tag=Alpes&tag=Vélo&tag_mode=any")),
-                         {"col.gpx", "plat.gpx", "sortie.gpx", "plage.gpx"})
+                         {"col.gpx", "plat.gpx"})  # Sans les traces personnelles de marie
 
     def test_folders_and_criteria(self):
         self.assertEqual(set(self.results("?folder=Velo&folder=Public")), {"plat.gpx", "points.gpx"})
@@ -219,11 +219,11 @@ class FiltersTest(WebTestCase):
         self.assertEqual(set(self.results("?q=belle")), {"col.gpx"})
 
     def test_invalid_values_ignored(self):
-        self.assertEqual(len(self.results("?min_km=abc&date_from=hier&order=drop")), 7)
-        self.assertEqual(len(self.results("?min_km=nan")), 7)
+        self.assertEqual(len(self.results("?min_km=abc&date_from=hier&order=drop")), 4)
+        self.assertEqual(len(self.results("?min_km=nan")), 4)
         # Dossiers hors de la racine ignorés (et non une erreur)
-        self.assertEqual(len(self.results("?folder=/etc")), 7)
-        self.assertEqual(len(self.results("?folder=../x")), 7)
+        self.assertEqual(len(self.results("?folder=/etc")), 4)
+        self.assertEqual(len(self.results("?folder=../x")), 4)
 
     def test_texts_escaped(self):
         self.write("Velo/xss.gpx", track_gpx([(48.0, 2.0, 1, None), (48.01, 2.0, 1, None)],
